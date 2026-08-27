@@ -1,0 +1,16 @@
+* text=auto
+*.R  text eol=lf
+*.qmd text eol=lf
+*.sh  text eol=lf
+*.js  text eol=lf
+*.md  text eol=lf
+*.tsv text eol=lf
+*.txt text eol=lf
+*.yml text eol=lf
+*.rds   binary
+*.RData binary
+*.xlsx  binary
+*.pdf   binary
+*.png   binary
+*.ai    binary
+*.gz    binary

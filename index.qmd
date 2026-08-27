@@ -1,0 +1,2873 @@
+---
+title: " BALF 16S rRNA cross-cohort study"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+  cache: true
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+## Overview
+
+This document regenerates every data-driven panel of the manuscript
+figures (**Figure 1–6** and **Supplementary Figures S1–S4**) directly
+from the intermediate files shipped in `data/`
+
+
+Run from the repository root:
+
+``` bash
+quarto render index.qmd
+```
+All figures are written to `figures/`.
+
+```{r}
+#| label: setup
+#| include: false
+script_path <- "scripts"
+data_dir    <- "data"
+fig_dir     <- "figures"
+out_dir <- data_dir
+dir.create(fig_dir, showWarnings = FALSE, recursive = TRUE)
+```
+
+## Regenerated figure panels
+
+## Figure 2A — Alpha diversity across diagnostic groups
+
+```{r}
+#| label: fig-fig2a
+#| fig-cap: "Alpha diversity indices (Observed, Chao1, Shannon, Simpson) compared across the four groups (Wilcoxon tests)."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(phyloseq); library(ggpubr); library(picante); library(ggdist); library(tidyverse)
+ps <- readRDS(file.path(data_dir, "16S_ps_phyloseq_train.rds"))
+metadata <- readRDS(file.path(data_dir, "sample_info_672_adiv.rds"))
+## Diversity analysis
+ps_filtered_samples <- prune_samples(sample_sums(ps) >= 1000, ps)
+ps_filtered_samples <- prune_taxa(taxa_sums(ps_filtered_samples) > 0, ps_filtered_samples)
+set.seed(123) 
+ps_rarefied_a <- rarefy_even_depth(
+  ps_filtered_samples,
+  sample.size = min(sample_sums(ps_filtered_samples)),
+  replace = FALSE,
+  trimOTUs = TRUE
+)
+ps_genus_a <- tax_glom(ps_rarefied_a, taxrank = "Genus")
+alpha_meas <- estimate_richness(ps_genus_a, measures = c("Observed", "Chao1", "Shannon", "Simpson", "InvSimpson"))
+alpha_meas$sample_id <- rownames(alpha_meas)
+alpha_data <- merge(alpha_meas, as(sample_data(ps), "data.frame"), by.x = "sample_id", by.y = "row.names")
+alpha_div_vl <- alpha_data %>%
+  dplyr::select(sample_id, class,
+    Observed = Observed,
+    Chao1 = Chao1,
+    Shannon = Shannon,
+    Simpson = Simpson
+  ) %>% 
+  pivot_longer(cols = c(Observed, Chao1, Shannon, Simpson), names_to = "name", values_to = "value") %>%
+  mutate(class = factor(class, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")))
+alpha_div_vl$name <- factor(alpha_div_vl$name, levels = c("Observed", "Chao1", "Shannon", "Simpson"))
+library(ggdist)
+my_colors <- c(
+  "Healthy" = "#4DBBD5",
+  "Pneumonia" = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal" = "#3C5488"
+)
+comparisons <- list(
+  c("Healthy", "Pneumonia"),
+  c("Healthy", "Fungal"),
+  c("Healthy", "Tuberculosis"),
+  c("Pneumonia", "Fungal"),
+  c("Pneumonia", "Tuberculosis"),
+  c("Fungal", "Tuberculosis")
+)
+p <- ggplot(alpha_div_vl, aes(x = class, y = value, fill = class)) +
+  stat_halfeye(
+    adjust = 1.2, width = 0.4, justification = -0.1,
+    point_interval = NULL, slab_color = NA, normalize = "groups"
+  ) +
+  geom_boxplot(
+    width = 0.1, fill = "white", color = "black", outlier.shape = NA,
+    position = position_nudge(x = 0.1), linewidth = 0.3, show.legend = FALSE
+  ) +
+  geom_point(
+    aes(x = as.numeric(class) - 0.08, y = value, fill = class),
+    shape = 21, color = "white", stroke = 0.01,
+    size = 1, position = position_jitter(width = 0.05, height = 0),
+    show.legend = FALSE
+  ) +
+  scale_fill_manual(values = my_colors) +
+  facet_wrap(~name, scales = "free_y", ncol = 2) +
+  stat_compare_means(
+    comparisons = comparisons, method = "wilcox.test", label = "p.signif",
+    hide.ns = TRUE, bracket.size = 0.2, vjust = 0.4,
+    tip.length = 0.02, step.increase = 0.1
+  ) +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.12))) +
+  theme_bw(base_size = 14) +
+  theme(
+    axis.text = element_text(colour = "black", size = 10),
+    axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1),
+    panel.grid = element_blank(),
+    plot.title = element_text(hjust = 0.5, size = 12),
+    legend.position = "none", 
+    strip.background = element_rect(color = "black", fill = "white")
+  ) +
+  labs(title = "Alpha Diversity Comparison", x = "", y = "Index Value")
+#print(p)
+ggsave(file.path(fig_dir, "Figure2_A.pdf"), p, width = 6, height = 6)
+knitr::include_graphics(file.path(fig_dir, "Figure2_A.pdf"))
+```
+
+## Figure 2B — Beta diversity (PCoA, Bray-Curtis) with marginal densities
+
+```{r}
+#| label: fig-fig2b
+#| fig-cap: "Genus-level PCoA of Bray-Curtis distances after limma batch correction"
+#| warning: false
+#| message: false
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(phyloseq); library(vegan); library(ggplot2); library(ggpubr); library(ggside); library(dplyr); library(limma)
+ps <- readRDS(file.path(data_dir, "16S_ps_phyloseq_train.rds"))
+my_colors <- c(
+  "Healthy" = "#4DBBD5",
+  "Pneumonia" = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal" = "#3C5488"
+)
+
+ps_genus <- tax_glom(ps, taxrank = "Genus")
+ps_genus_filt <- prune_samples(sample_sums(ps_genus) >= 1000, ps_genus)
+ps_genus_filt <- filter_taxa(ps_genus_filt, function(x) sum(x > 0) > (0.005 * nsamples(ps_genus_filt)), TRUE)
+message("Running limma batch correction...")
+otu_raw <- as.matrix(otu_table(ps_genus_filt))
+if (!taxa_are_rows(ps_genus_filt)) {
+  otu_raw <- t(otu_raw)
+}
+otu_log <- log2(otu_raw + 1)
+batch_vec <- factor(sample_data(ps_genus_filt)$BioProject)
+group_vec <- factor(sample_data(ps_genus_filt)$class) 
+design <- model.matrix(~group_vec) 
+otu_cleaned_log <- removeBatchEffect(otu_log, batch = batch_vec, design = design)
+otu_final <- 2^otu_cleaned_log - 1
+otu_final[otu_final < 0] <- 0
+ps_adj <- ps_genus_filt
+otu_table(ps_adj) <- otu_table(otu_final, taxa_are_rows = TRUE)
+ps_g_rel <- transform_sample_counts(ps_adj, function(x) x / sum(x))
+otu_g <- as(otu_table(ps_g_rel), "matrix")
+otu_g[!is.finite(otu_g)] <- 0
+otu_table(ps_g_rel) <- otu_table(otu_g, taxa_are_rows = T)
+dist_g <- vegdist(as.matrix(otu_table(ps_g_rel)), method = "bray")
+pcoa_g <- ordinate(ps_g_rel, method = "PCoA", distance = dist_g)
+library(vegan)
+ps_g_rel <- prune_samples(sample_sums(ps_g_rel) > 0, ps_g_rel)
+metadata_g <- as(sample_data(ps_g_rel), "data.frame")
+if (taxa_are_rows(ps_g_rel)) {
+  otu_for_dist <- t(as.matrix(otu_table(ps_g_rel)))
+} else {
+  otu_for_dist <- as.matrix(otu_table(ps_g_rel))
+}
+
+dist_g <- vegdist(otu_for_dist, method = "bray")
+adonis_g <- adonis2(dist_g ~ class + BioProject,
+  data = metadata_g,
+  by = "margin"
+)
+adonis_res <- as.data.frame(adonis_g)
+total_ss <- adonis_res["Total", "SumOfSqs"]
+adonis_res$R2 <- adonis_res$SumOfSqs / total_ss
+plot_df <- adonis_res[!rownames(adonis_res) %in% c("Total"), c("R2", "Pr(>F)")]
+plot_df$Factor <- rownames(plot_df)
+
+plot_df_g <- plot_ordination(ps_g_rel, pcoa_g, justDF = TRUE)
+plot_df <- plot_ordination(ps_g_rel, pcoa_g, justDF = TRUE) %>%
+  rename(Diagnosis = class)
+adonis_res <- adonis2(dist_g ~ Diagnosis + BioProject, data = plot_df)
+p_adonis <- adonis_res$`Pr(>F)`[1]
+r2_val <- round(adonis_res$R2[1], 3)
+p_beta_raincloud <- ggplot(plot_df, aes(x = Axis.1, y = Axis.2, color = Diagnosis, fill = Diagnosis)) +
+  geom_point(size = 1.2, shape = 16, show.legend = F) +
+  stat_ellipse(aes(fill = Diagnosis), geom = "polygon", alpha = 0.1, color = NA) +
+  geom_xsidedensity(aes(y = after_stat(density), fill = Diagnosis),
+    alpha = 0.5, position = "stack", color = NA
+  ) +
+  geom_ysidedensity(aes(x = after_stat(density), fill = Diagnosis),
+    alpha = 0.5, position = "stack", color = NA
+  ) +
+  scale_color_manual(values = my_colors) +
+  scale_fill_manual(values = my_colors) +
+  theme_bw(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text = element_text(colour = "black", size = 10),
+    legend.position = "bottom",
+    ggside.panel.scale.x = 0.2,
+    ggside.panel.scale.y = 0.2,
+    ggside.axis.text = element_blank(),
+    ggside.axis.ticks = element_blank()
+  ) +
+  labs(
+    subtitle = paste0("PERMANOVA P = ", p_adonis, " (R2 = ", r2_val, ")"),
+    x = paste0("PCoA1 (", round(pcoa_g$values$Relative_eig[1] * 100, 1), "%)"),
+    y = paste0("PCoA2 (", round(pcoa_g$values$Relative_eig[2] * 100, 1), "%)")
+  )
+#print(p_beta_raincloud)
+ggsave(file.path(fig_dir, "Figure2_B.pdf"), p_beta_raincloud, width = 4, height = 5)
+knitr::include_graphics(file.path(fig_dir, "Figure2_B.pdf"))
+```
+
+## Figure 2C — Levins niche breadth
+
+```{r}
+#| label: fig-fig2c
+#| fig-cap: "Levins' niche breadth (genus level, rarefied) compared across diagnostic groups."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(phyloseq); library(vegan); library(spaa); library(ggpubr); library(ggplot2); library(scales)
+ps <- readRDS(file.path(data_dir, "16S_ps_phyloseq_train.rds"))
+ps_genus <- tax_glom(ps, taxrank = "Genus")
+metadata <- readRDS(file.path(data_dir, "sample_info_672_adiv.rds"))
+my_colors <- c(
+  "Healthy" = "#4DBBD5",
+  "Pneumonia" = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal" = "#3C5488"
+)
+comparisons <- list(
+  c("Healthy", "Pneumonia"), c("Healthy", "Fungal"), c("Healthy", "Tuberculosis"),
+  c("Pneumonia", "Fungal"), c("Pneumonia", "Tuberculosis"), c("Fungal", "Tuberculosis")
+)
+library(spaa)
+otu_genus <- t(as(otu_table(ps_genus), "matrix"))
+nb <- niche.width(otu_genus, method = "levins")
+niche_df <- data.frame(Sample = names(nb), value = as.numeric(nb)) %>%
+  left_join(metadata, by = c("Sample" = "Run")) %>%
+  mutate(name = "Niche Breadth")
+
+set.seed(123)
+min_threshold <- 1000
+ps_filtered <- prune_samples(sample_sums(ps_genus) >= min_threshold, ps_genus)
+rarefy_depth <- min(sample_sums(ps_filtered))
+message("Final rarefaction depth: ", rarefy_depth)
+
+rarefy_depth <- min(sample_sums(ps_filtered))
+ps_rare <- rarefy_even_depth(ps_filtered,
+  sample.size = rarefy_depth,
+  rngseed = 123,
+  replace = FALSE,
+  trimOTUs = TRUE
+)
+otu_genus_rare <- t(as(otu_table(ps_rare), "matrix"))
+library(spaa)
+nb <- niche.width(otu_genus_rare, method = "levins")
+niche_df <- data.frame(Sample = names(nb), value = as.numeric(nb)) %>%
+  left_join(metadata, by = c("Sample" = "Run")) %>%
+  mutate(name = "Niche Breadth")
+niche_df$class <- factor(niche_df$class, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+library(scales)
+y_max <- 35
+step_heights <- seq(y_max * 0.95, y_max * 1.3, length.out = length(comparisons))
+
+p_niche_alt <- ggplot(niche_df, aes(x = class, y = value, fill = class)) +
+  geom_boxplot(
+    width = 0.45, outlier.shape = NA, color = "black", linewidth = 0.4, alpha = 0.85
+  ) +
+  geom_jitter(
+    data = subset(niche_df, value <= y_max),
+    width = 0.12, size = 1.1, alpha = 0.2, color = "grey25"
+  ) +
+  stat_summary(
+    fun = median, geom = "point", shape = 23, size = 2.3,
+    fill = "white", color = "black", stroke = 0.4
+  ) +
+  stat_compare_means(
+    comparisons = comparisons,
+    method = "wilcox.test",
+    label = "p.signif",
+    hide.ns = TRUE,
+    bracket.size = 0.3,
+    tip.length = 0.01,
+    vjust = 0.3,
+    size = 4,
+    label.y = step_heights
+  ) +
+  coord_cartesian(ylim = c(0, y_max * 1.4)) +
+  scale_fill_manual(values = my_colors) +
+  theme_classic(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1, color = "black", size = 11),
+    axis.text.y = element_text(color = "black", size = 11),
+    axis.title.y = element_text(size = 13, color = "black"),
+    axis.line = element_line(linewidth = 0.5),
+    legend.position = "none"
+  ) +
+  labs(title = "", x = NULL, y = "Levins' Niche Breadth (B)")
+#print(p_niche_alt)
+ggsave(file.path(fig_dir, "Figure2_C.pdf"), p_niche_alt, width = 3.5, height = 4)
+knitr::include_graphics(file.path(fig_dir, "Figure2_C.pdf"))
+```
+
+## Figure 2D — Taxonomic composition (top-10 genera)
+
+```{r}
+#| label: fig-fig2d
+#| fig-cap: "Mean relative abundance of the top-10 genera per diagnostic group."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(phyloseq); library(tidyverse); library(ggsci)
+# ps <- readRDS(file.path(data_dir, "16S_ps_phyloseq_train.rds"))
+# ps_genus <- tax_glom(ps, taxrank = "Genus")
+ps_rel <- transform_sample_counts(ps_genus, function(x) x / sum(x))
+tax_df <- psmelt(ps_rel)
+
+top_n <- 10
+tax_df_pure <- tax_df %>%
+  filter(!is.na(Genus) &
+    Genus != "" &
+    !str_detect(Genus, "(?i)unclassified|Unknown|uncultured|Incertae_sedis|Group"))
+real_top_genus <- tax_df_pure %>%
+  filter(!is.na(Genus) & Genus != "" & Genus != "unclassified") %>%
+  group_by(Genus) %>%
+  summarise(mean_abundance = mean(Abundance, na.rm = TRUE)) %>%
+  arrange(desc(mean_abundance)) %>%
+  slice_head(n = top_n) %>%
+  pull(Genus)
+
+plot_summary <- tax_df_pure %>%
+  mutate(Genus_Figure = as.character(Genus)) %>%
+  mutate(Genus_Figure = ifelse(Genus_Figure %in% real_top_genus, Genus_Figure, "Others")) %>%
+  mutate(Genus_Figure = ifelse(is.na(Genus_Figure) | Genus_Figure == "", "Others", Genus_Figure)) %>%
+  group_by(class, Genus_Figure) %>%
+  summarise(Mean_Abund = sum(Abundance, na.rm = TRUE), .groups = "drop") %>% # use sum aggregation
+  group_by(class) %>%
+  mutate(Percent = Mean_Abund / sum(Mean_Abund)) %>%
+  ungroup()
+plot_summary$Genus_Figure <- factor(plot_summary$Genus_Figure,
+  levels = c(real_top_genus, "Others")
+)
+
+p_composition <- ggplot(plot_summary, aes(x = class, y = Percent, fill = Genus_Figure)) +
+  geom_bar(stat = "identity", position = "fill", width = 0.7, color = "white", linewidth = 0.1) +
+  scale_y_continuous(expand = c(0, 0), labels = scales::percent_format()) +
+  scale_fill_manual(values = c(pal_npg("nrc")(10), "#D3D3D3")) +
+  theme_classic() +
+  labs(x = "", y = "Relative Abundance (%)", fill = "Genus") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.key.size = unit(0.5, "cm"),
+    legend.text = element_text(face = "italic", size = 8)
+  )
+
+#print(p_composition)
+ggsave(file.path(fig_dir, "Figure2_D.pdf"), p_composition, width = 4.5, height = 3.5)
+
+knitr::include_graphics(file.path(fig_dir, "Figure2_D.pdf"))
+```
+
+## Figure 2E — Compositional heatmap (entropy-ranked top 50 genera)
+
+```{r}
+#| label: fig-fig2e
+#| fig-cap: "Compositional heatmap"
+#| warning: false
+#| message: false
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(ComplexHeatmap)
+library(circlize)
+library(tidyverse)
+library(infotheo)
+
+# --- 1. Data loading and initial aggregation ---
+metadata <- readRDS(file.path(out_dir, "16S_sample_info_final_train.rds"))
+rownames(metadata) <- metadata$Run_ID
+# ps <- readRDS(file.path(out_dir, "16S_ps_phyloseq_train.rds"))
+# ps_genus <- tax_glom(ps, taxrank = "Genus")
+tax_map <- as.data.frame(as(tax_table(ps_genus), "matrix")) %>%
+  rownames_to_column("ASV_ID")
+otu_raw <- as(otu_table(ps_genus), "matrix")
+if (!taxa_are_rows(ps_genus)) {
+  otu_raw <- t(otu_raw)
+}
+common_samples <- intersect(colnames(otu_raw), metadata$Run_ID)
+otu_tmp <- otu_raw[, common_samples]
+sample_sums <- colSums(otu_tmp)
+valid_samples <- names(sample_sums[sample_sums > 0])
+otu_tmp <- otu_tmp[, valid_samples]
+meta_final_df <- metadata[valid_samples, ]
+row_sums <- rowMeans(otu_tmp)
+otu_tmp <- otu_tmp[row_sums > 0, ]
+otu_rel <- apply(otu_tmp, 2, function(x) x / sum(x))
+dat_discretized <- discretize(t(otu_rel), nbins = 10)
+target_class <- meta_final_df$class
+ig_values <- sapply(1:ncol(dat_discretized), function(i) {
+  mutinformation(dat_discretized[, i], target_class)
+})
+names(ig_values) <- rownames(otu_rel)
+top50_entropy_idx <- order(ig_values, decreasing = TRUE)[1:min(50, length(ig_values))]
+otu_top50 <- otu_rel[top50_entropy_idx, ]
+otu_scaled <- t(apply(otu_top50, 1, scale))
+colnames(otu_scaled) <- colnames(otu_top50)
+current_asv_ids <- rownames(otu_scaled)
+matched_genus <- tax_map$Genus[match(current_asv_ids, tax_map$ASV_ID)]
+rownames(otu_scaled) <- ifelse(is.na(matched_genus), current_asv_ids, matched_genus)
+otu_scaled[otu_scaled > 3] <- 3
+otu_scaled[otu_scaled < -3] <- -3
+target_order <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+meta_final_df$class <- factor(meta_final_df$class, levels = target_order)
+col_fun <- colorRamp2(c(-3, 0, 3), c("#313695", "white", "#a50026"))
+pdf(file.path(fig_dir, "Figure2_E.pdf"), width = 9, height = 7)
+ht <- Heatmap(otu_scaled,
+  name = "Z-score",
+  col = col_fun,
+  column_title_rot = 30,
+  top_annotation = columnAnnotation(
+    Group = meta_final_df$class,
+    Shannon = anno_barplot(meta_final_df$Shannon,
+      height = unit(1, "cm"),
+      gp = gpar(fill = "#4575b4", col = NA)
+    ),
+    col = list(Group = my_colors),
+    show_annotation_name = TRUE
+  ),
+  right_annotation = rowAnnotation(
+    "Info Gain" = anno_points(ig_values[top50_entropy_idx],
+      gp = gpar(col = "#d73027"), size = unit(2, "mm")
+    ),
+    width = unit(2, "cm")
+  ),
+  column_split = meta_final_df$class,
+  cluster_columns = FALSE,
+  cluster_rows = TRUE,
+  show_column_names = FALSE,
+  row_names_gp = gpar(fontface = "italic", fontsize = 8),
+  column_title_gp = gpar(fontsize = 8),
+  border = TRUE
+)
+
+draw(ht, padding = unit(c(5, 5, 5, 10), "mm"))
+
+dev.off()
+#print(ht)
+knitr::include_graphics(file.path(fig_dir, "Figure2_E.pdf"))
+```
+
+## Figure 3A — Co-occurrence networks of microbiome across different clinical groups
+
+```{r}
+#| label: fig-fig3a
+#| fig-cap: "Co-occurrence networks of microbiome across different clinical groups"
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(igraph); library(tidyverse); library(ggpubr); library(ggplot2); library(ggraph); library(patchwork)
+ig_list <- readRDS(file.path(data_dir, "network_four_group.rds"))
+taxa.pure <- readRDS(file.path(data_dir, "taxa_final.rds"))
+my_colors <- c(
+  "Healthy" = "#4DBBD5",
+  "Pneumonia" = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal" = "#3C5488"
+)
+my_class_colors <- c(
+  "Alphaproteobacteria" = "#DC0000", # inherit phylum-level pure red
+  "Gammaproteobacteria" = "#BC3C29", # brick red
+  "Bdellovibrionia"     = "#8B0000", # dark red
+  "Actinobacteria"      = "#4DBBD5", # inherit phylum-level sky blue
+  "Coriobacteriia"      = "#0072B5", # royal blue
+  "Acidimicrobiia"      = "#79AF97", # gray-green (rare class within Actinobacteriota)
+  "Bacilli"             = "#3C5488", # inherit phylum-level deep blue
+  "Clostridia"          = "#F39B7F", # inherit phylum-level orange-pink
+  "Negativicutes"       = "#E18727", # bright orange
+  "Chloroflexia"        = "#E1D739", # inherit phylum-level olive yellow
+  "Ktedonobacteria"     = "#C7B100", # deep golden yellow
+  "Acidobacteriae"      = "#E64B35", # match Acidobacteriota
+  "Bacteroidia"         = "#00A087", # match Bacteroidota (deep green)
+  "Campylobacteria"     = "#8491B4", # match Campylobacterota (purple-gray)
+  "Fusobacteriia"       = "#7E6148", # match Fusobacteriota (brown)
+  "Saccharimonadia"     = "#91D1C2", # match Patescibacteria (light green)
+  "Spirochaetia"        = "#B09C85", # match Spirochaetota (light brown)
+  "Synergistia"         = "#20854E", # match Synergistota (deep green)
+  "Verrucomicrobiiae"   = "#6A3D9A", # match Verrucomicrobiota (purple)
+  "Deinococci"          = "#7876B1", # match Deinococcota (ghost blue)
+  "Chthonomonadetes"    = "#BCBD22", # match Armatimonadota (yellow-green)
+
+  "others"              = "grey50"
+)
+create_exploded_layout <- function(ig) {
+  v_names <- igraph::V(ig)$name
+  v_degree <- igraph::degree(ig)
+  is_isolate <- v_degree == 0
+  core_idx <- which(!is_isolate)
+  iso_idx <- which(is_isolate)
+  coords <- matrix(0, nrow = length(v_names), ncol = 2)
+
+  if (length(core_idx) > 0) {
+    core_sg <- igraph::subgraph(ig, core_idx)
+    core_coords <- igraph::layout_with_graphopt(core_sg, charge = 0.05, mass = 30)
+
+    if (nrow(core_coords) > 1) {
+      core_coords[, 1] <- core_coords[, 1] - mean(core_coords[, 1])
+      core_coords[, 2] <- core_coords[, 2] - mean(core_coords[, 2])
+
+      max_val <- max(abs(core_coords))
+      if (max_val > 0) {
+        core_coords <- (core_coords / max_val) * 20
+      }
+    } else {
+      core_coords <- matrix(c(0, 0), nrow = 1)
+    }
+    coords[core_idx, ] <- core_coords
+  }
+
+  if (length(iso_idx) > 0) {
+    theta <- seq(0, 2 * pi, length.out = length(iso_idx) + 1)[1:length(iso_idx)]
+    iso_coords <- cbind(26 * cos(theta), 26 * sin(theta))
+    coords[iso_idx, ] <- iso_coords
+  }
+
+  igraph::V(ig)$is_isolate <- is_isolate
+  igraph::V(ig)$degree <- v_degree
+
+  return(create_layout(ig, layout = "manual", x = coords[, 1], y = coords[, 2]))
+}
+
+plot_v56_enhanced <- function(ig, title_text, global_max) {
+  if (is.null(ig) || igraph::vcount(ig) == 0) {
+    return(ggplot() +
+      theme_void() +
+      labs(title = title_text, subtitle = "Empty Graph"))
+  }
+
+  v_count <- igraph::vcount(ig)
+  e_count <- igraph::ecount(ig)
+  stats_label <- paste0("Nodes: ", v_count, "\nEdges: ", e_count)
+
+  lay <- create_exploded_layout(ig)
+
+  ggraph(lay) +
+    geom_edge_arc(color = "grey50", width = 0.2, strength = 0.1, alpha = 0.25) +
+
+    geom_node_point(aes(filter = !is_isolate, fill = Class, size = degree),
+      shape = 21, color = "white", stroke = 0.4, alpha = 0.95
+    ) +
+    geom_node_point(aes(filter = is_isolate, fill = Class),
+      shape = 21, color = "white", stroke = 0.3, size = 1.5
+    ) +
+
+    annotate("text",
+      x = -28, y = 28, label = stats_label,
+      hjust = 0, vjust = 1, size = 3.5, fontface = "bold", color = "black"
+    ) +
+
+    scale_fill_manual(values = my_class_colors, na.value = "grey80", name = "Class") +
+
+    scale_size_continuous(
+      range = c(1.5, 8),
+      limits = c(0, global_max),
+      breaks = scales::pretty_breaks(n = 4),
+      name = "Degree"
+    ) +
+    theme_graph() +
+    labs(title = title_text) +
+    theme(
+      plot.title = element_text(hjust = 0.5, face = "bold", size = 14),
+      legend.position = "right"
+    ) +
+    coord_cartesian(clip = "off", xlim = c(-30, 30), ylim = c(-30, 30)) +
+
+    guides(
+      fill = guide_legend(override.aes = list(shape = 21, size = 4, color = "white")),
+      size = guide_legend(override.aes = list(shape = 21, fill = "grey50", color = "white"))
+    )
+}
+group_names <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+global_max_degree <- max(sapply(ig_list, function(ig) {
+  if (!is.null(ig) && igraph::vcount(ig) > 0) {
+    return(max(igraph::degree(ig)))
+  } else {
+    return(0)
+  }
+}), na.rm = TRUE)
+plot_list <- map(group_names, function(gn) {
+  if (!is.null(ig_list[[gn]])) {
+    plot_v56_enhanced(ig_list[[gn]], gn, global_max = global_max_degree)
+  } else {
+    ggplot() +
+      theme_void() +
+      labs(title = gn, subtitle = "No graph data")
+  }
+}) %>% set_names(group_names)
+
+final_output <- (plot_list[["Healthy"]] + plot_list[["Pneumonia"]]) /
+  (plot_list[["Tuberculosis"]] + plot_list[["Fungal"]]) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "right")
+ggsave(file.path(fig_dir, "Figure3_A.pdf"), final_output,
+  width = 15, height = 14, device = cairo_pdf)
+#print(final_output)
+knitr::include_graphics(file.path(fig_dir, "Figure3_A.pdf"))
+
+```
+
+## Figure 3B — Top 5 hub genera based on degree centrality across the four clinical groups.
+
+```{r}
+#| label: fig-fig3b
+#| fig-cap: "Top 5 hub genera based on degree centrality across the four clinical groups."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse)
+library(tidytext)
+
+all_group_hubs <- data.frame()
+
+for (cls in names(ig_list)) {
+  ig <- ig_list[[cls]]
+  if (is.null(ig) || igraph::vcount(ig) == 0) next
+  curr_asv_seqs <- igraph::V(ig)$name
+  tax_df <- as.data.frame(taxa.pure)
+  node_info <- data.frame(
+    ASV_Seq = curr_asv_seqs,
+    Genus = tax_df[curr_asv_seqs, "Genus"],
+    Degree = igraph::degree(ig),
+    Phylum = tax_df[curr_asv_seqs, "Phylum"],
+    Class = tax_df[curr_asv_seqs, "Class"],
+    Order = tax_df[curr_asv_seqs, "Order"],
+    Diagnosis = cls
+  ) %>%
+    mutate(Genus = ifelse(is.na(Genus), paste0("Uncl. ", Family), Genus)) %>%
+    mutate(Genus = ifelse(is.na(Genus), "Unclassified", Genus))
+  top5 <- node_info %>%
+    arrange(desc(Degree)) %>%
+    head(5)
+
+  all_group_hubs <- rbind(all_group_hubs, top5)
+}
+
+all_group_hubs$Diagnosis <- factor(all_group_hubs$Diagnosis, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+
+p_hub_clean <- ggplot(
+  all_group_hubs,
+  aes(
+    x = reorder_within(Genus, Degree, Diagnosis),
+    y = Degree, fill = Class
+  )
+) +
+  geom_col(color = "black", linewidth = 0.2, width = 0.7) +
+  scale_x_reordered() + 
+  scale_fill_manual(values = my_class_colors) +
+  coord_flip() +
+  facet_wrap(~Diagnosis, scales = "free", ncol = 2) +
+  theme_bw(base_size = 12) +
+  labs(
+    title = "Top 5 Hub Genera",
+    x = NULL, y = "Degree (Connections)"
+  ) +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.y = element_text(face = "italic", size = 10, colour = "black"), 
+    strip.background = element_rect(fill = "white"),
+    legend.position = "right"
+  )
+
+ggsave(file.path(fig_dir, "Figure3_B.pdf"), p_hub_clean, width = 8, height = 6)
+#print(p_hub_clean)
+knitr::include_graphics(file.path(fig_dir, "Figure3_B.pdf"))
+```
+
+## Figure 3C — Radar plot comparing network topological metrics across clinical groups relative to Healthy controls.
+
+```{r}
+#| label: fig-fig3c
+#| fig-cap: "Radar plot comparing network topological metrics across clinical groups relative to Healthy controls."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse); library(ggradar); library(dplyr); library(ggplot2)
+network_stats <- read_csv(file.path(out_dir, "Network_Final_Stats.csv"))
+library(ggradar)
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+base_vector <- network_stats %>%
+  filter(Group == "Healthy") %>%
+  dplyr::select(-Group) %>%
+  unlist()
+rescale_df <- network_stats %>%
+  pivot_longer(cols = -Group, names_to = "Metric", values_to = "Value") %>%
+  group_by(Metric) %>%
+  mutate(
+    Base_Value = base_vector[Metric],
+    ratio = Value / Base_Value,
+    New_Value = ifelse(ratio > 1, 1.0, ratio)
+  ) %>%
+  ungroup() %>%
+  dplyr::select(Group, Metric, New_Value) %>%
+  pivot_wider(names_from = Metric, values_from = New_Value)
+rescale_df[rescale_df$Group == "Healthy", -1] <- 1.0
+p <- ggradar(
+  rescale_df,
+  values.radar = c("0%", "50%", "100% (Healthy)"), # tick labels match perfectly
+  grid.min = 0, grid.mid = 0.5, grid.max = 1,
+  group.colours = my_colors, # red corresponds to Healthy
+  background.circle.colour = "white",
+  gridline.max.colour = "grey50", # darken the outermost reference gridline
+  group.line.width = 1.2,
+  group.point.size = 3,
+  fill = TRUE,
+  fill.alpha = 0.15,
+  axis.label.size = 4,
+  grid.label.size = 3,
+  legend.text.size = 10
+) +
+  theme(
+    legend.position = "bottom",
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 14)
+  ) +
+  labs(title = "Network Topology Fingerprints (Baseline: Healthy)")
+
+#print(p)
+ggsave(file.path(fig_dir, "Figure3_C.pdf"), p, width = 5, height = 6)
+knitr::include_graphics(file.path(fig_dir, "Figure3_C.pdf"))
+```
+
+## Figure 4A — Zi-Pi keystone analysis
+
+```{r}
+#| label: fig-fig4A
+#| fig-cap: "Within-module connectivity (Zi) versus participation coefficient (Pi) with classic thresholds 2.5 / 0.62; keystone taxa are labeled."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(igraph); library(tidyverse); library(ggrepel)
+ig_list <- readRDS(file.path(data_dir, "network_four_group.rds"))
+library(tidyverse)
+library(igraph)
+library(ggrepel)
+
+calc_zipi <- function(ig) {
+  if (vcount(ig) == 0) {
+    return(NULL)
+  }
+  set.seed(123)
+  cls <- cluster_louvain(ig)
+  membership <- membership(cls)
+  nodes <- V(ig)$name
+  ki <- degree(ig)
+  zi_res <- sapply(nodes, function(x) {
+    mod_id <- membership[x]
+    mod_nodes <- names(membership[membership == mod_id])
+    sub_ig <- induced_subgraph(ig, mod_nodes)
+    kis <- degree(sub_ig, v = x)
+    all_kis <- degree(sub_ig)
+
+    if (length(all_kis) < 5 || sd(all_kis) == 0) {
+      return(0)
+    }
+    (kis - mean(all_kis)) / sd(all_kis)
+  })
+  pi_res <- sapply(nodes, function(x) {
+    k_total <- ki[x]
+    if (is.na(k_total) || k_total == 0) {
+      return(0)
+    }
+    neighs <- neighbors(ig, x)$name
+    if (length(neighs) == 0) {
+      return(0)
+    }
+
+    neighbor_mods <- membership[neighs]
+    mod_counts <- table(factor(neighbor_mods, levels = unique(membership)))
+    res <- 1 - sum((as.numeric(mod_counts) / k_total)^2)
+    return(ifelse(is.na(res), 0, res))
+  })
+  data.frame(
+    Genus = nodes,
+    Zi = as.numeric(zi_res),
+    Pi = as.numeric(pi_res),
+    Module = as.character(membership)
+  )
+}
+
+zipi_results <- lapply(ig_list, calc_zipi) %>% bind_rows(.id = "Group")
+zi_fixed <- 2.5
+pi_fixed <- 0.62
+
+id_to_genus <- tax_df$Genus
+names(id_to_genus) <- rownames(tax_df)
+
+zipi_results_final <- zipi_results %>%
+  mutate(
+    Genus_Real = ifelse(Genus %in% names(id_to_genus), id_to_genus[Genus], Genus),
+    Role = case_when(
+      Zi >= zi_fixed & Pi >= pi_fixed ~ "Network Hubs",
+      Zi >= zi_fixed & Pi < pi_fixed ~ "Module Hubs",
+      Zi < zi_fixed & Pi >= pi_fixed ~ "Connectors",
+      TRUE ~ "Peripherals"
+    ),
+    Label_Name = case_when(
+      Role == "Peripherals" ~ "",
+      is.na(Genus_Real) | Genus_Real == "unclassified" ~ "",
+      TRUE ~ Genus_Real
+    )
+  )
+zipi_results_final$Group <- factor(zipi_results_final$Group,
+  levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+)
+
+label_df <- zipi_results_final %>%
+  filter(Role != "Peripherals") %>%
+  group_by(Group, Role) %>%
+  slice_max(order_by = Zi, n = 3, with_ties = FALSE) %>% 
+  ungroup()
+
+p_zipi_new <- ggplot(zipi_results_final, aes(x = Pi, y = Zi)) +
+  geom_hline(yintercept = zi_fixed, linetype = "dashed", color = "grey60") +
+  geom_vline(xintercept = pi_fixed, linetype = "dashed", color = "grey60") +
+  geom_jitter(aes(color = Role, alpha = Role), size = 2.2, width = 0.01, height = 0.02) +
+  scale_alpha_manual(values = c("Connectors" = 1, "Module Hubs" = 1, "Network Hubs" = 1, "Peripherals" = 0.15)) +
+  geom_text_repel(
+    data = label_df,
+    aes(label = Label_Name, color = Role),
+    size = 3.5, fontface = "italic", segment.color = "grey30",
+    box.padding = 0.6, max.overlaps = 20
+  ) +
+  scale_color_manual(values = c(
+    "Network Hubs" = "#E64B35",
+    "Module Hubs"  = "#4DBBD5",
+    "Connectors"   = "#00A087",
+    "Peripherals"  = "#D9D9D9"
+  )) +
+  facet_wrap(~Group, ncol = 2) +
+  theme_bw(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    strip.background = element_rect(fill = "white", color = "black"),
+    strip.text = element_text(face = "bold"),
+    legend.position = "right"
+  ) +
+  labs(
+    title = "Keystone Identification (Classic Thresholds: Zi > 2.5, Pi > 0.62)",
+    x = "Participation Coefficient (Pi)",
+    y = "Within-module Degree Z-score (Zi)"
+  )
+ggsave(file.path(fig_dir, "Figure4_A.pdf"), p_zipi_new, width = 8, height = 7, device = cairo_pdf)
+#print(p_zipi_new)
+knitr::include_graphics(file.path(fig_dir, "Figure4_A.pdf"))
+```
+
+## Figure 4B — Neutral community model
+
+```{r}
+#| label: fig-fig4b
+#| fig-cap: "Identification of keystone taxa and node topological roles across clinical groups based on Zi-Pi analysis."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(phyloseq); library(tidyverse); library(minpack.lm); library(binom)
+ps <- readRDS(file.path(data_dir, "16S_ps_phyloseq_train.rds"))
+message("--- Aggregating to genus level and rarefying to even depth ---")
+ps_genus <- tax_glom(ps, taxrank = "Genus")
+ps_genus <- prune_taxa(taxa_sums(ps_genus) > 0, ps_genus)
+ps_genus <- prune_samples(sample_sums(ps_genus) > 1000, ps_genus)
+
+set.seed(123)
+ps_rarefied <- rarefy_even_depth(ps_genus,
+  sample.size = min(sample_sums(ps_genus)),
+  rngseed = 123, replace = FALSE, trimOTUs = TRUE
+)
+saveRDS(ps_rarefied, file = file.path(out_dir, "ps_rarefied.rds"))
+ps_rarefied <- readRDS(file.path(out_dir, "ps_rarefied.rds"))
+calc_ncm_optimized <- function(ps_sub, group_name) {
+  otu <- as.matrix(otu_table(ps_sub))
+  if (taxa_are_rows(ps_sub)) otu <- t(otu)
+  N_val <- mean(rowSums(otu))
+  n_sample <- nrow(otu)
+  p_vec <- colMeans(otu / rowSums(otu))
+  freq_vec <- colSums(otu > 0) / n_sample
+  d <- data.frame(p = p_vec, freq = freq_vec) %>% filter(p > 1e-10)
+  if (nrow(d) < 20) {
+    return(NULL)
+  }
+  fit <- tryCatch(
+    {
+      nlsLM(freq ~ 1 - (1 - m * N_val * p / (m * (N_val - 1) + 1))^n_sample,
+        data = d,
+        start = list(m = 1e-3),
+        lower = 1e-10,
+        upper = 0.1,
+        control = nls.lm.control(maxiter = 1000)
+      )
+    },
+    error = function(e) {
+      return(NULL)
+    }
+  )
+  if (is.null(fit)) {
+    return(NULL)
+  }
+  m_est <- coef(fit)["m"]
+  pred <- predict(fit)
+  R2 <- 1 - sum((d$freq - pred)^2) / sum((d$freq - mean(d$freq))^2)
+  ci <- binom.confint(pred * n_sample, n_sample, method = "wilson")
+
+  d <- d %>% mutate(
+    freq_pred = pred, lower = ci$lower, upper = ci$upper,
+    type = case_when(freq > upper ~ "Above", freq < lower ~ "Below", TRUE ~ "Neutral"),
+    Group = group_name
+  )
+
+  stats <- data.frame(Group = group_name, R2 = R2, m = m_est, Nm = m_est * N_val, ASV_count = nrow(d))
+  return(list(data = d, stats = stats))
+}
+
+groups <- unique(as.character(sample_data(ps_rarefied)$class))
+ncm_all_data <- data.frame()
+ncm_all_stats <- data.frame()
+
+for (g in groups) {
+  message("🚀 Processing: ", g)
+  ps_tmp <- subset_samples(ps_rarefied, class == g)
+  ps_tmp <- prune_taxa(taxa_sums(ps_tmp) > 0, ps_tmp)
+  ps_filt <- filter_taxa(ps_tmp, function(x) sum(x > 0) > (0.01 * nsamples(ps_tmp)), TRUE)
+
+  res <- calc_ncm_optimized(ps_filt, g)
+  if (!is.null(res)) {
+    ncm_all_data <- rbind(ncm_all_data, res$data)
+    ncm_all_stats <- rbind(ncm_all_stats, res$stats)
+  }
+}
+write.table(ncm_all_stats, file = file.path(out_dir, "ncm_all_stat.txt"))
+
+target_levels <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+ncm_all_data$Group <- factor(ncm_all_data$Group, levels = target_levels)
+ncm_all_stats$Group <- factor(ncm_all_stats$Group, levels = target_levels)
+
+p_ncm <- ggplot(ncm_all_data, aes(x = log10(p), y = freq)) +
+  geom_point(aes(color = type), size = 1.2, alpha = 0.5) + 
+  geom_line(aes(y = freq_pred), color = "black", linewidth = 1) +
+  geom_line(aes(y = upper), linetype = "dashed", linewidth = 0.5) +
+  geom_line(aes(y = lower), linetype = "dashed", linewidth = 0.5) +
+  facet_wrap(~Group, scales = "free", ncol = 2) +
+  scale_color_manual(values = c("Above" = "#E64B35", "Below" = "#3C5488", "Neutral" = "grey70")) +
+  geom_text(data = ncm_all_stats, aes(
+    x = -Inf, y = 0.95,
+    label = paste0("R² = ", round(R2, 3))
+  ), size = 4, hjust = -0.1) +
+  geom_text(data = ncm_all_stats, aes(
+    x = -Inf, y = 0.85,
+    label = paste0("m = ", signif(m, 3))
+  ), size = 4, hjust = -0.1) +
+  geom_text(data = ncm_all_stats, aes(
+    x = -Inf, y = 0.75,
+    label = paste0("Nm = ", round(Nm, 1))
+  ), size = 4, hjust = -0.1) +
+  theme_bw(base_size = 14) +
+  theme(
+    panel.grid = element_blank(),
+    strip.text = element_text(face = "bold"), # bold strip titles
+    legend.position = "bottom",
+    strip.background = element_rect(fill = "white")
+  ) +
+  labs(
+    x = expression(log[10]("Mean Relative Abundance")),
+    y = "Occurrence Frequency",
+    color = "Partition Type"
+  )
+
+#print(p_ncm)
+ggsave(file.path(fig_dir, "Figure4_B.pdf"), p_ncm, width = 7, height = 6, device = cairo_pdf)
+knitr::include_graphics(file.path(fig_dir, "Figure4_B.pdf"))
+```
+
+## Figure 4C — Above/Below-NCM genera Venn diagrams
+
+```{r}
+#| label: fig-fig4c
+#| fig-cap: "Venn diagrams showing shared and group-specific genera departing from Neutral Community Model (NCM) predictions."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(phyloseq); library(tidyverse); library(minpack.lm); library(binom); library(ggvenn); library(patchwork)
+ps <- readRDS(file.path(data_dir, "16S_ps_phyloseq_train.rds"))
+taxa.pure <- readRDS(file.path(data_dir, "taxa_final.rds"))
+calc_ncm_optimized <- function(ps_sub, group_name) {
+  otu <- as.matrix(otu_table(ps_sub))
+  if (taxa_are_rows(ps_sub)) otu <- t(otu)
+  N_val <- mean(rowSums(otu))
+  n_sample <- nrow(otu)
+  p_vec <- colMeans(otu / rowSums(otu))
+  freq_vec <- colSums(otu > 0) / n_sample
+  d <- data.frame(Taxa_ID = names(p_vec), p = p_vec, freq = freq_vec) %>%
+    filter(p > 1e-10)
+
+  if (nrow(d) < 20) {
+    return(NULL)
+  }
+
+  fit <- tryCatch(
+    {
+      nlsLM(freq ~ 1 - (1 - m * N_val * p / (m * (N_val - 1) + 1))^n_sample,
+        data = d, start = list(m = 1e-3), lower = 1e-10, upper = 0.1
+      )
+    },
+    error = function(e) {
+      return(NULL)
+    }
+  )
+
+  if (is.null(fit)) {
+    return(NULL)
+  }
+
+  m_est <- coef(fit)["m"]
+  pred <- predict(fit)
+  ci <- binom.confint(pred * n_sample, n_sample, method = "wilson")
+
+  d <- d %>% mutate(
+    freq_pred = pred, lower = ci$lower, upper = ci$upper,
+    type = case_when(freq > upper ~ "Above", freq < lower ~ "Below", TRUE ~ "Neutral"),
+    Group = group_name
+  )
+
+  stats <- data.frame(
+    Group = group_name, R2 = (1 - sum((d$freq - pred)^2) / sum((d$freq - mean(d$freq))^2)),
+    m = m_est, Nm = m_est * N_val, ASV_count = nrow(d)
+  )
+  return(list(data = d, stats = stats))
+}
+
+groups <- unique(as.character(sample_data(ps_rarefied)$class))
+ncm_full_results <- data.frame()
+ncm_all_stats <- data.frame()
+
+full_tax_table <- as.data.frame(tax_table(ps_rarefied))
+full_tax_table$Taxa_ID <- rownames(full_tax_table)
+
+for (g in groups) {
+  message("🚀 Processing: ", g)
+  ps_tmp <- subset_samples(ps_rarefied, class == g)
+  ps_tmp <- prune_taxa(taxa_sums(ps_tmp) > 0, ps_tmp)
+  ps_filt <- filter_taxa(ps_tmp, function(x) sum(x > 0) > (0.01 * nsamples(ps_tmp)), TRUE)
+  res <- calc_ncm_optimized(ps_filt, g)
+  if (!is.null(res)) {
+    tmp_data <- res$data %>%
+      left_join(full_tax_table, by = "Taxa_ID")
+
+    ncm_full_results <- rbind(ncm_full_results, tmp_data)
+    ncm_all_stats <- rbind(ncm_all_stats, res$stats)
+  }
+}
+groups_order <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+
+get_clean_genus_list <- function(data, target_group, target_type) {
+  res_list <- data %>%
+    filter(Group == target_group & type == target_type) %>%
+    filter(!is.na(Genus) & Genus != "" & !grepl("unclassified|Unclassified", Genus)) %>%
+    pull(Genus) %>%
+    unique()
+  return(res_list)
+}
+
+above_list <- lapply(groups_order, function(g) get_clean_genus_list(ncm_full_results, g, "Above"))
+names(above_list) <- groups_order
+
+below_list <- lapply(groups_order, function(g) get_clean_genus_list(ncm_full_results, g, "Below"))
+names(below_list) <- groups_order
+my_colors <- c("Healthy" = "#4DBBD5", "Pneumonia" = "#E64B35", "Tuberculosis" = "#00A087", "Fungal" = "#3C5488")
+
+p_above_venn <- ggvenn(above_list,
+  fill_color = as.character(my_colors[names(above_list)]),
+  stroke_size = 0.5, set_name_size = 4, text_size = 3
+) +
+  labs(title = "Common/Unique Genera (Above NCM)")
+p_below_venn <- ggvenn(below_list,
+  fill_color = as.character(my_colors[names(below_list)]),
+  stroke_size = 0.5, set_name_size = 4, text_size = 3
+) +
+  labs(title = "Common/Unique Genera (Below NCM)")
+ggsave(p_above_venn / p_below_venn, file = file.path(fig_dir, "Figure4_C.pdf"), width = 4, height = 9)
+knitr::include_graphics(file.path(fig_dir, "Figure4_C.pdf"))
+#print(p_above_venn / p_below_venn)
+```
+
+## Figure 5A-C — Differential pathways (bubble plot)
+
+```{r}
+#| label: fig-5a-c
+#| fig-cap: "A: LINDA differential pathways per group (log2 fold change vs -log10 adjusted P). B: UpSet plot of pathway overlaps among groups."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse); library(UpSetR); library(openxlsx)
+res_all <- readRDS(file.path(data_dir, "picrust_pathway_enrich.rds"))
+split_list <- split(res_all, res_all$Group)
+res_fungal <- split_list$Fungal
+res_pneumonia <- split_list$Pneumonia
+res_Tuberculosis <- split_list$Tuberculosis
+split_list <- split(res_all, res_all$Group)
+wb <- createWorkbook()
+for (nm in names(split_list)) {
+  addWorksheet(wb, nm)
+  writeData(wb, nm, split_list[[nm]])
+}
+saveWorkbook(wb, file.path(out_dir, "pathway_by_group.xlsx"), overwrite = TRUE)
+
+fungal_peu <- setdiff(intersect(split_list$Fungal$pathway, split_list$Pneumonia$pathway), split_list$Tuberculosis$pathway)
+pathway_over <- split_list$Fungal[split_list$Fungal$pathway %in% fungal_peu, ]
+
+top_path_balanced <- res_all %>%
+  group_by(Group, Direction) %>%
+  arrange(desc(abs(log2FoldChange))) %>%
+  slice_head(n = 5) %>%
+  ungroup() %>%
+  mutate(description = factor(description, levels = unique(description[order(log2FoldChange)])))
+
+p_final <- ggplot(top_path_balanced, aes(x = log2FoldChange, y = description)) +
+  geom_segment(aes(yend = description, xend = 0, color = Category), size = 0.5) +
+  geom_point(aes(size = logP, fill = Category),
+    shape = 21, stroke = 1.2, alpha = 0.9
+  ) +
+  facet_wrap(~Group, scales = "free", ncol = 1) +
+  scale_x_continuous(expand = expansion(mult = c(0.15, 0.15))) +
+  scale_y_discrete(expand = expansion(add = c(0.8, 0.8))) +
+  scale_fill_manual(values = c(
+    "Degradation" = "#E64B35", "Biosynthesis" = "#4DBBD5",
+    "Metabolism" = "#00A087", "Other" = "grey70"
+  )) +
+  scale_color_manual(values = c(
+    "Degradation" = "#E64B35", "Biosynthesis" = "#4DBBD5",
+    "Metabolism" = "#00A087", "Other" = "grey70"
+  )) +
+  scale_size(range = c(3, 10)) +
+  geom_vline(xintercept = 0, linetype = "solid", color = "black", size = 0.3) +
+  theme_minimal(base_size = 14) +
+  theme(
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_line(linetype = "dashed", color = "grey90"),
+    strip.text = element_text(size = 12, hjust = 0, face = "bold"),
+    strip.background = element_blank(),
+    axis.text.y = element_text(size = 9, color = "black"),
+    axis.line.x = element_line(color = "black"),
+    legend.position = "right",
+    plot.margin = margin(10, 10, 10, 10)
+  ) +
+  labs(
+    x = "Log2 Fold Change", y = NULL, size = "-log10(adj P)",
+    fill = "Functional Category", color = "Functional Category",
+    title = "Differential Pathways per Group"
+  ) +
+  annotate("text", x = 2.5, y = 0.8, label = "Enriched", color = "#800000", fontface = "italic", alpha = 0.5) +
+  annotate("text", x = -2.5, y = 10, label = "Depleted", color = "#000080", fontface = "italic", alpha = 0.5)
+ggsave(file.path(fig_dir, "Figure5_A-C.pdf"),
+  p_final,
+  width = 9, height = 10
+)
+knitr::include_graphics(file.path(fig_dir, "Figure5_A-C.pdf"))
+#print(p_final)
+```
+
+## Figure 5D — Upset overlap
+
+```{R}
+#| label: fig-5d
+#| fig-cap: "pathway upset"
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(UpSetR)
+upset_list <- list(
+  Fungal = res_fungal$pathway,
+  Pneumonia = res_pneumonia$pathway,
+  Tuberculosis = res_Tuberculosis$pathway
+)
+aaa <- res_fungal[res_fungal$pathway %in% setdiff(intersect(res_fungal$pathway, res_pneumonia$pathway), res_Tuberculosis$pathway), ]
+
+pdf(file.path(fig_dir, "Figure5_D.pdf"), width = 5.5, height = 4)
+a = upset(fromList(upset_list),
+  order.by = "freq",
+  main.bar.color = "#3C5488",
+  sets.bar.color = "#E64B35",
+  matrix.color = "#3C5488",
+  text.scale = 1.5
+)
+print(a)
+dev.off()
+knitr::include_graphics(file.path(fig_dir, "Figure5_D.pdf"))
+#print(a)
+```
+
+## Figure 5E — Hub genus–pathway association networks
+
+```{r}
+#| label: fig-fig5e
+#| fig-cap: "Bipartite networks of Spearman correlations (|R| > 0.8, FDR < 0.05) between hub genera and infection-associated pathways."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(ggraph); library(tidygraph); library(ggplot2); library(dplyr); library(patchwork)
+final_cor_table_fil <- readRDS(file.path(data_dir, "final_cor_table_fil.rds"))
+draw_interaction_net_v3 <- function(cor_df, target_group) {
+  plot_data <- cor_df %>% filter(Group == target_group)
+  if (nrow(plot_data) == 0) {
+    return(ggplot() +
+      theme_void() +
+      labs(title = paste(target_group, "(No significant correlation)")))
+  }
+  all_nodes <- data.frame(
+    name = unique(c(as.character(plot_data$Genus), as.character(plot_data$Pathway)))
+  ) %>%
+    mutate(node_type = ifelse(name %in% plot_data$Genus, "Hub_Genus", "Pathway"))
+  graph <- tbl_graph(nodes = all_nodes, edges = plot_data, directed = FALSE) %>%
+    activate(nodes) %>%
+    mutate(
+      d = centrality_degree(),
+      r = rank(-d, ties.method = "first"),
+      label_flag = ifelse(r <= 10, TRUE, FALSE)
+    )
+  set.seed(123)
+  p <- ggraph(graph, layout = "fr") +
+    geom_edge_link(aes(
+      edge_alpha = abs(Correlation),
+      edge_width = abs(Correlation),
+      color = Correlation > 0
+    )) +
+    geom_node_point(aes(color = node_type, shape = node_type), size = 3.5) +
+    geom_node_text(
+      aes(label = ifelse(label_flag, as.character(name), "")),
+      repel = TRUE,
+      size = 2.8,
+      max.overlaps = Inf,
+      force = 30, 
+      point.padding = unit(0.5, "lines"),
+      box.padding = unit(0.6, "lines"),
+      segment.color = "grey50",
+      segment.size = 0.2
+    ) +
+    scale_edge_color_manual(
+      values = c("TRUE" = "#E64B35", "FALSE" = "#3C5488"),
+      limits = c("TRUE", "FALSE"),
+      labels = c("Positive", "Negative"),
+      name = "Correlation"
+    ) +
+    scale_edge_width(limits = c(0.8, 1.0), range = c(0.4, 1.0), name = "|R|") +
+    scale_edge_alpha(limits = c(0.8, 1.0), range = c(0.4, 1.0), name = "|R|") +
+    scale_color_manual(
+      values = c("Hub_Genus" = "#00A087", "Pathway" = "#3C5488"),
+      limits = c("Hub_Genus", "Pathway"),
+      name = "Node Type"
+    ) +
+    scale_shape_manual(
+      values = c("Hub_Genus" = 16, "Pathway" = 16),
+      limits = c("Hub_Genus", "Pathway"),
+      name = "Node Type"
+    ) +
+    theme_graph() +
+    theme(
+      plot.title = element_text(hjust = 0.5, size = 12),
+      legend.position = "right"
+    ) +
+    labs(title = target_group)
+  return(p)
+}
+
+target_groups <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+plot_list <- lapply(target_groups, function(g) {
+  draw_interaction_net_v3(final_cor_table_fil, g)
+})
+combined_net_plot <- wrap_plots(plot_list, ncol = 2) +
+  plot_layout(guides = "collect") +
+  plot_annotation(
+    theme = theme(plot.title = element_text(size = 14, hjust = 0.5))
+  )
+
+#print(combined_net_plot)
+ggsave(file.path(fig_dir, "Figure5_E.pdf"),
+  combined_net_plot,
+  width = 11, height = 9, device = cairo_pdf
+)
+knitr::include_graphics(file.path(fig_dir, "Figure5_E.pdf"))
+```
+
+## Figure 6A — Cross-project variation (CV) across different feature representations and clinical groups
+
+```{r}
+#| label: fig-fig6a
+#| fig-cap: Cross-project variation (CV) across different feature representations and clinical groups.
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(vegan); library(ggplot2); library(dplyr); library(tidyr); library(ggpubr)
+
+metadata <- readRDS(file.path(data_dir, "sample_info_672_adiv.rds"))
+mat_abundance <- readRDS(file.path(data_dir, "train_genus_abundance_matrix.rds"))
+mat_rank <- readRDS(file.path(data_dir, "train_genus_rank_matrix.rds"))
+mat_pair <- readRDS(file.path(data_dir, "train_genus_pair_matrix.rds"))
+
+common_samples <- intersect(rownames(mat_abundance), metadata$Run)
+common_samples <- intersect(common_samples, rownames(mat_rank))
+common_samples <- intersect(common_samples, rownames(mat_pair))
+non_zero_samples <- common_samples[rowSums(mat_abundance[common_samples, ]) > 0]
+
+
+sub_metadata <- metadata[match(non_zero_samples, metadata$Run), ]
+mat_abundance <- mat_abundance[non_zero_samples, ]
+mat_rank <- mat_rank[non_zero_samples, ]
+mat_pair <- mat_pair[non_zero_samples, ]
+
+sub_metadata$class <- factor(sub_metadata$class)
+sub_metadata$BioProject <- factor(sub_metadata$BioProject)
+feature_types <- c("Abundance", "Ranking", "Pairwise_Relation")
+cv_by_class_list <- list()
+
+for (type in feature_types) {
+  if (type == "Abundance") {
+    valid_samples <- rownames(mat_abundance)[rowSums(mat_abundance) > 0]
+    dist_mat <- as.matrix(vegdist(mat_abundance[valid_samples, ], method = "bray"))
+  } else if (type == "Ranking") {
+    valid_samples <- rownames(mat_rank)[apply(mat_rank, 1, var) > 0]
+    dist_mat <- as.matrix(dist(mat_rank[valid_samples, ], method = "euclidean"))
+  } else if (type == "Pairwise_Relation") {
+    valid_samples <- rownames(mat_pair)[apply(mat_pair, 1, function(x) !all(x == 0))]
+    dist_mat <- as.matrix(dist(mat_pair[valid_samples, ], method = "manhattan"))
+  }
+
+  loop_metadata <- sub_metadata[sub_metadata$Run %in% valid_samples, ]
+  cv_df <- loop_metadata %>%
+    group_by(class, BioProject) %>%
+    filter(n() > 1) %>%
+    do({
+      samples <- .$Run
+      sub_dist <- dist_mat[samples, samples]
+      upper_dists <- sub_dist[upper.tri(sub_dist)]
+      data.frame(
+        CV = sd(upper_dists) / mean(upper_dists)
+      )
+    }) %>%
+    ungroup() %>%
+    mutate(FeatureType = type)
+  cv_by_class_list[[type]] <- cv_df
+}
+df_cv_by_class <- bind_rows(cv_by_class_list) %>%
+  mutate(
+    FeatureType = factor(FeatureType, levels = feature_types),
+    class = factor(class, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+  )
+df_cv_by_class <- df_cv_by_class %>%
+  mutate(
+    class = factor(class, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")),
+    FeatureType = factor(FeatureType, levels = c("Abundance", "Ranking", "Pairwise_Relation"))
+  )
+
+p_cv <- ggplot(df_cv_by_class, aes(x = BioProject, y = CV, color = class, group = class)) +
+  geom_line(linewidth = 0.5, alpha = 0.7) +
+  geom_point(size = 2, alpha = 0.9) +
+  facet_wrap(~FeatureType, ncol = 1, scales = "free_y") +
+  scale_color_manual(values = my_colors) +
+  labs(
+    title = "",
+    x = "",
+    y = "Coefficient of Variation (CV)",
+    color = "Class"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(
+    panel.grid.major.x = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.y = element_line(color = NA, linewidth = 0.3),
+    axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, color = "black", size = 8),
+    axis.text.y = element_text(color = "black", size = 9),
+    strip.background = element_rect(fill = NA), # 分面灰色小帽子
+    strip.text = element_text(color = "black", size = 10),
+    legend.position = "top",
+    legend.background = element_blank()
+  ) +
+  guides(color = guide_legend(nrow = 2))
+
+#print(p_cv)
+ggsave(file.path(fig_dir, "Figure6_A.pdf"), p_cv, width = 3.5, height = 6)
+knitr::include_graphics(file.path(fig_dir, "Figure6_A.pdf"))
+```
+
+## Figure 6B — Model selection quadrant
+
+```{r}
+#| label: fig-fig6b
+#| fig-cap: "Validation AUC versus 1 - AUC gap for all 30 candidate models; the selected framework (genus_rank + glmnet) is highlighted by the robustness score."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse); library(ggrepel); library(ggsci)
+ml_dir <- paste0(data_dir, "/ml_results")
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(ml_dir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+res_data <- readRDS(best_pred_path)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+
+outdir <- ml_dir
+roc_results_df <- readRDS(glue::glue("{outdir}/all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+my_colors <- c(
+  "Healthy" = "#4DBBD5",
+  "Pneumonia" = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal" = "#3C5488"
+)
+roc_results_df$modality <- factor(roc_results_df$modality, levels = c(
+  "pathway_score", "pathway_pair", "pathway_rank",
+  "genus_abundence", "genus_pair", "genus_rank"
+))
+p_quadrant <- ggplot(
+  roc_results_df %>% mutate(AUC_Gap = train_AUC - test_AUC),
+  aes(x = test_AUC, y = 1 - AUC_Gap, color = modality)
+) +
+  geom_point(aes(size = test_Macro_F1), alpha = 0.7) +
+  geom_text_repel(aes(label = paste0(model)),
+    size = 3, show.legend = F, force = 2,
+    force_pull = 0.5, box.padding = 0.6,
+    point.padding = 0.2, segment.size = 0.5, max.overlaps = Inf
+  ) +
+  geom_vline(xintercept = 0.85, linetype = "dashed", color = "gray60") +
+  geom_hline(yintercept = 0.90, linetype = "dashed", color = "gray60") +
+  scale_color_npg() +
+  coord_fixed(ratio = 1) +
+  labs(
+    title = "",
+    x = "Test AUC (Power)",
+    y = "1 - AUC Gap (Generalization)",
+    size = "Macro F1"
+  ) +
+  theme_bw() +
+  theme(
+    aspect.ratio = 1, # force square panels
+    legend.background = element_rect(fill = alpha("white", 0.5)),
+    plot.title = element_text(hjust = 0.5)
+  )
+ggsave(file.path(fig_dir, "Figure6_B.pdf"), p_quadrant, width = 6, height = 5.5)
+knitr::include_graphics(file.path(fig_dir, "Figure6_B.pdf"))
+#print(p_quadrant)
+```
+
+## Figure 6C — Multi-class ROC curves with 95% CI
+
+```{r}
+#| label: fig-fig6c
+#| fig-cap: "Per-class step-wise ROC curves of the selected model on the held-out validation set, with 95% confidence intervals."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse)
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(ml_dir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+res_data <- readRDS(best_pred_path)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+outdir <- ml_dir
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(outdir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+
+if (file.exists(best_pred_path)) {
+  res_data <- readRDS(best_pred_path)
+  message("Successfully loaded best-model prediction data: ", best_of_all$modality, " + ", best_of_all$model)
+} else {
+  stop("No prediction-probability file found. Check the expected file-name pattern: ", best_pred_path)
+}
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+library(ggplot2); library(pROC); library(ggsci); library(dplyr)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+roc_list <- list()
+
+for (i in seq_along(target_classes)) {
+  current_class <- target_classes[i]
+  if (!current_class %in% colnames(res_data)) next
+  y_true <- ifelse(res_data$True == current_class, 1, 0)
+  y_prob <- as.numeric(res_data[[current_class]])
+  roc_obj <- roc(y_true, y_prob, quiet = TRUE)
+  auc_ci <- ci.auc(roc_obj)
+  display_label <- paste0(
+    current_class, " | AUC: ", round(auc_ci[2], 3),
+    " (95% CI: ", round(auc_ci[1], 3), "-", round(auc_ci[3], 3), ")"
+  )
+  ciobj <- ci.se(roc_obj, specificities = seq(0, 1, 0.02), boot.n = 100)
+  dat_ci <- as.data.frame(as.matrix(ciobj))
+
+  roc_list[[i]] <- data.frame(
+    FPR = 1 - as.numeric(rownames(dat_ci)),
+    TPR = dat_ci[, 2], 
+    Lower = dat_ci[, 1],
+    Upper = dat_ci[, 3],
+    Display_Label = display_label,
+    raw_auc = as.numeric(roc_obj$auc)
+  )
+}
+plot_roc_df <- bind_rows(roc_list)
+plot_roc_df$Display_Label <- factor(plot_roc_df$Display_Label,
+  levels = unique(plot_roc_df$Display_Label)[c(2, 3, 1, 4)]
+)
+my_ROC_colors <- c("#4DBBD5", "#E64B35", "#3C5488", "#00A087")
+names(my_ROC_colors) <- unique(plot_roc_df$Display_Label)
+p_roc_km_style <- ggplot(plot_roc_df, aes(x = FPR, y = TPR, color = Display_Label, fill = Display_Label)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey70") +
+  geom_ribbon(aes(ymin = Lower, ymax = Upper), alpha = 0.15, color = NA) +
+  geom_step(size = 1.1, direction = "hv") +
+  scale_color_manual(values = my_ROC_colors) +
+  scale_fill_manual(values = my_ROC_colors) + 
+  coord_fixed() +
+  theme_bw() +
+  labs(
+    title = "Clinical Diagnostic Performance with 95% CI",
+    x = "1 - Specificity",
+    y = "Sensitivity",
+    color = "Classification | AUC (95% CI)",
+    fill = "Classification | AUC (95% CI)"
+  ) +
+  theme(
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey95"),
+    legend.position = c(0.55, 0.22),
+    legend.background = element_rect(fill = alpha("white", 0.6), color = "grey80"),
+    legend.text = element_text(size = 10),
+    plot.title = element_text(size = 10)
+  )
+ggsave(file.path(fig_dir, "Figure6_C.pdf"), p_roc_km_style, width = 5, height = 5)
+knitr::include_graphics(file.path(fig_dir, "Figure6_C.pdf"))
+#print(p_roc_km_style)
+```
+
+## Figure 6D — Per-class performance radar
+
+```{r}
+#| label: fig-fig6d
+#| fig-cap: "Radar chart of Precision, Macro F1, Recall and Specificity per class for the selected model."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse)
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(ml_dir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+res_data <- readRDS(best_pred_path)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+outdir <- ml_dir
+best_of_all <- optimized_selection[1, ]
+best_model_data <- best_of_all
+library(ggradar)
+library(tidyr)
+library(ggsci)
+
+radar_long <- data.frame(
+  group = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+) %>%
+  mutate(
+    group = paste0(group),
+    Macro_F1 = c(
+      best_model_data$test_F1_Healthy, best_model_data$test_F1_Pneumonia,
+      best_model_data$test_F1_Fungal, best_model_data$test_F1_Tuberculosis
+    ),
+    Recall = c(
+      best_model_data$test_Sensitivity_Healthy, best_model_data$test_Sensitivity_Pneumonia,
+      best_model_data$test_Sensitivity_Fungal, best_model_data$test_Sensitivity_Tuberculosis
+    ),
+    Specificity = c(
+      best_model_data$test_Specificity_Healthy, best_model_data$test_Specificity_Pneumonia,
+      best_model_data$test_Specificity_Fungal, best_model_data$test_Specificity_Tuberculosis
+    ),
+    Precision = c(
+      best_model_data$test_Precision_Healthy, best_model_data$test_Precision_Pneumonia,
+      best_model_data$test_Precision_Fungal, best_model_data$test_Precision_Tuberculosis
+    ),
+    Balance_Accuracy = c(
+      best_model_data$test_Balanced_Accuracy_Healthy, best_model_data$test_Balanced_Accuracy_Pneumonia,
+      best_model_data$test_Balanced_Accuracy_Fungal, best_model_data$test_Balanced_Accuracy_Tuberculosis
+    )
+  )
+radar_long$group <- factor(radar_long$group, levels = unique(radar_long$group))
+
+
+p_radar_final <- ggradar(
+  radar_long,
+  values.radar = c("0", "0.5", "1.0"),
+  grid.min = 0, grid.mid = 0.5, grid.max = 1,
+  axis.label.size = 4.5,
+  grid.label.size = 4,
+  group.point.size = 3.5,
+  group.line.width = 1.5,
+  group.colours = my_colors, 
+  background.circle.colour = "white",
+  gridline.mid.colour = "grey90",
+  legend.position = "bottom",
+  legend.text.size = 11
+) +
+  labs(
+    title = "Clinical Diagnostic Robustness",
+    subtitle = paste0("Best Framework: ", best_of_all$modality, " + ", best_of_all$model)
+  ) +
+  theme(
+    plot.title = element_text(size = 12, hjust = 0.5),
+    plot.subtitle = element_text(size = 12, hjust = 0.5, color = "blue4"),
+    legend.box.margin = margin(t = 15)
+  ) +
+  guides(color = guide_legend(nrow = 2))
+
+ggsave(file.path(fig_dir, "Figure6_D.pdf"), p_radar_final, width = 5, height = 5)
+knitr::include_graphics(file.path(fig_dir, "Figure6_D.pdf"))
+#print(p_radar_final)
+```
+
+## Figure 6E — Optimized confusion matrix (Youden thresholds)
+
+```{r}
+#| label: fig-fig6e
+#| fig-cap: "Confusion matrix of the selected model after Youden-index threshold adjustment."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse)
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(ml_dir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+res_data <- readRDS(best_pred_path)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+library(pROC)
+library(dplyr)
+library(scales)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+
+best_thresholds <- sapply(target_classes, function(cls) {
+  roc_obj <- roc(res_data$True == cls, res_data[[cls]], quiet = TRUE)
+  as.numeric(coords(roc_obj, "best", ret = "threshold", transpose = TRUE)[1])
+})
+res_data_adj <- res_data %>%
+  rowwise() %>%
+  mutate(
+    adj_Healthy      = Healthy / best_thresholds["Healthy"],
+    adj_Pneumonia    = Pneumonia / best_thresholds["Pneumonia"],
+    adj_Fungal       = Fungal / best_thresholds["Fungal"],
+    adj_Tuberculosis = Tuberculosis / best_thresholds["Tuberculosis"]
+  ) %>%
+  ungroup()
+adj_cols <- paste0("adj_", target_classes)
+res_data_adj$Pred <- target_classes[max.col(res_data_adj[, adj_cols], ties.method = "first")]
+conf_mat <- table(Actual = res_data_adj$True, Predicted = res_data_adj$Pred)
+conf_df <- as.data.frame(conf_mat)
+conf_df$Actual <- factor(conf_df$Actual, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+conf_df$Predicted <- factor(conf_df$Predicted, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+conf_df <- conf_df %>%
+  group_by(Actual) %>%
+  mutate(Perc = Freq / sum(Freq)) %>%
+  ungroup()
+p_cm_adj <- ggplot(conf_df, aes(x = Predicted, y = Actual, fill = Perc)) +
+  geom_tile(color = "white", size = 1) +
+  geom_text(aes(label = paste0(Freq, "\n(", percent(Perc, accuracy = 0.1), ")")),
+    size = 4, fontface = "bold",
+    color = ifelse(conf_df$Perc > 0.5, "white", "black")
+  ) +
+  scale_fill_gradient(low = "#f1f7fd", high = "#d94801") +
+  scale_x_discrete(position = "bottom") +
+  coord_fixed() +
+  theme_minimal() +
+  labs(
+    title = "Optimized Confusion Matrix (Youden Index)",
+    subtitle = paste0("Model: ", best_of_all$modality, " | Thresholds: Based on pROC Best Coords"),
+    x = "Predicted Category", y = "Actual Category", fill = "Proportion"
+  ) +
+  theme(
+    axis.text = element_text(size = 12, color = "black"),
+    axis.text.x = element_text(size = 12, color = "black", angle = 45, vjust = 1, hjust = 1),
+    panel.grid = element_blank(),
+    plot.title = element_text(hjust = 0.5, size = 12),
+    plot.subtitle = element_text(hjust = 0.5, size = 12, color = "darkred"),
+    aspect.ratio = 1
+  )
+ggsave(file.path(fig_dir, "Figure6_E.pdf"), p_cm_adj, width = 5, height = 5)
+knitr::include_graphics(file.path(fig_dir, "Figure6_E.pdf"))
+#print(p_cm_adj)
+```
+
+## Figure 6F — Decision curve analysis
+
+```{r}
+#| label: fig-fig6f
+#| fig-cap: "Net benefit of the selected model against treat-all / treat-none strategies across threshold probabilities."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse)
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(ml_dir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+res_data <- readRDS(best_pred_path)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+outdir <- ml_dir
+thresholds <- seq(0.01, 0.99, by = 0.01)
+dca_list <- list()
+dca_colors <- c(
+  "Model" = "#E64B35",
+  "Treat_All" = "#4DBBD5",
+  "Treat_None" = "black"
+)
+calc_net_benefit <- function(y_true, y_prob, thresholds) {
+  n <- length(y_true)
+  sapply(thresholds, function(t) {
+    pred <- ifelse(y_prob >= t, 1, 0)
+    TP <- sum(pred == 1 & y_true == 1)
+    FP <- sum(pred == 1 & y_true == 0)
+    NB <- (TP / n) - (FP / n) * (t / (1 - t))
+    return(NB)
+  })
+}
+for (cls in target_classes) {
+  y_true <- ifelse(res_data$True == cls, 1, 0)
+  y_prob <- res_data[[cls]]
+  nb_model <- calc_net_benefit(y_true, y_prob, thresholds)
+  prevalence <- mean(y_true)
+  nb_all <- prevalence - (1 - prevalence) * (thresholds / (1 - thresholds))
+  nb_none <- rep(0, length(thresholds))
+  dca_df <- data.frame(
+    Threshold = thresholds,
+    Model = nb_model,
+    Treat_All = nb_all,
+    Treat_None = nb_none,
+    Class = cls
+  )
+  dca_list[[cls]] <- dca_df
+}
+dca_data <- dplyr::bind_rows(dca_list)
+
+plot_df <- dca_data %>%
+  pivot_longer(
+    cols = c(Model, Treat_All, Treat_None),
+    names_to = "Strategy",
+    values_to = "Net_Benefit"
+  )
+plot_df$Class <- factor(plot_df$Class, levels = target_classes)
+
+best_thresholds <- sapply(target_classes, function(cls) {
+  roc_obj <- roc(res_data$True == cls, res_data[[cls]], quiet = TRUE)
+  as.numeric(coords(roc_obj, "best", ret = "threshold", transpose = TRUE)[1])
+})
+df_thresholds <- data.frame(
+  Class = names(best_thresholds),
+  Best_T = as.numeric(best_thresholds)
+)
+df_thresholds$Class <- factor(df_thresholds$Class, levels = levels(plot_df$Class))
+p_dca <- ggplot(plot_df, aes(x = Threshold, y = Net_Benefit, color = Strategy)) +
+  geom_line(size = 1.2) +
+  geom_vline(
+    data = df_thresholds, aes(xintercept = Best_T),
+    linetype = "dotted", color = "grey30", size = 0.8
+  ) +
+  geom_text(
+    data = df_thresholds,
+    aes(x = Best_T, y = 0.5, label = paste0("Youden: ", round(Best_T, 2))),
+    inherit.aes = FALSE,
+    angle = 90, vjust = -0.5, size = 3.5, color = "red", alpha = 0.8
+  ) +
+  coord_cartesian(ylim = c(-0.5, max(plot_df$Net_Benefit[plot_df$Strategy == "Model"], na.rm = TRUE) * 1.2)) +
+  facet_wrap(~Class, nrow = 2, scales = "free_y") + # free_y recommended because class prevalence differs
+  scale_color_manual(values = dca_colors) +
+  theme_bw() +
+  labs(
+    title = "Decision Curve Analysis (Multiclass One-vs-Rest)",
+    subtitle = "Clinical Net Benefit across Threshold Probabilities",
+    x = "Threshold Probability",
+    y = "Net Benefit",
+    color = "Strategy"
+  ) +
+  theme(
+    strip.background = element_rect(fill = NA),
+    strip.text = element_text(size = 12),
+    legend.position = "bottom",
+    legend.background = element_rect(fill = alpha("white", 0.6)),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "grey90"),
+    plot.title = element_text(hjust = 0.5, size = 12),
+    plot.subtitle = element_text(hjust = 0.5, size = 10),
+    axis.text = element_text(color = "black")
+  )
+ggsave(file.path(fig_dir, "Figure6_F.pdf"), p_dca, width = 7, height = 6)
+#print(p_dca)
+knitr::include_graphics(file.path(fig_dir, "Figure6_F.pdf"))
+```
+
+## Figure S1A — DADA2 error profile
+
+```{r}
+#| label: fig-figs1a
+#| fig-cap: "DADA2 error-rate model for forward reads. This panel requires the raw fastq files and is therefore shown from the committed output (regenerated by scripts/01_dada2_asv_pipeline.R)."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+knitr::include_graphics(file.path("outputs/Error_Profile.pdf"))
+```
+
+## Figure S1B — Permutation test of beta diversity
+
+```{r}
+#| label: fig-figs1b
+#| fig-cap: "Observed PERMANOVA R2 against 999 randomized-label permutations."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(phyloseq); library(vegan); library(parallel); library(ggplot2); library(pbapply); library(limma); library(dplyr)
+ps_genus_filt <- prune_samples(sample_sums(ps_genus) >= 1000, ps_genus)
+ps_genus_filt <- filter_taxa(ps_genus_filt, function(x) sum(x > 0) > (0.005 * nsamples(ps_genus_filt)), TRUE)
+otu_raw <- as.matrix(otu_table(ps_genus_filt))
+if (!taxa_are_rows(ps_genus_filt)) {
+  otu_raw <- t(otu_raw)
+}
+otu_log <- log2(otu_raw + 1)
+batch_vec <- factor(sample_data(ps_genus_filt)$BioProject)
+group_vec <- factor(sample_data(ps_genus_filt)$class) 
+design <- model.matrix(~group_vec)
+
+otu_cleaned_log <- removeBatchEffect(otu_log, batch = batch_vec, design = design)
+otu_final <- 2^otu_cleaned_log - 1
+otu_final[otu_final < 0] <- 0
+ps_adj <- ps_genus_filt
+otu_table(ps_adj) <- otu_table(otu_final, taxa_are_rows = TRUE)
+ps_g_rel <- transform_sample_counts(ps_adj, function(x) x / sum(x))
+ps_g_rel <- prune_samples(sample_sums(ps_g_rel) > 0, ps_g_rel) 
+
+otu_g <- as(otu_table(ps_g_rel), "matrix")
+otu_g[!is.finite(otu_g)] <- 0
+otu_table(ps_g_rel) <- otu_table(otu_g, taxa_are_rows = taxa_are_rows(ps_g_rel))
+metadata_g <- as(sample_data(ps_g_rel), "data.frame")
+dist_g <- vegdist(t(as.matrix(otu_table(ps_g_rel))), method = "bray") 
+
+set.seed(123)
+n_perm <- 999
+n_cores <- max(1, detectCores() - 1)
+cl <- makeCluster(n_cores)
+
+clusterExport(cl, c("metadata_g", "dist_g"), envir = environment())
+
+perm_R2 <- pbsapply(1:n_perm, function(i) {
+  df <- metadata_g
+  df$rand_class <- sample(df$class)
+  ad <- vegan::adonis2(dist_g ~ rand_class, data = df)
+  ad$R2[1]
+}, cl = cl)
+
+stopCluster(cl)
+adonis_real <- adonis2(dist_g ~ class, data = metadata_g)
+real_R2 <- adonis_real$R2[1]
+real_p <- adonis_real$`Pr(>F)`[1]
+empirical_p <- mean(perm_R2 >= real_R2)
+
+df_perm <- data.frame(R2 = perm_R2)
+p_label <- ifelse(empirical_p < 1 / n_perm,
+  paste0("P < ", signif(1 / n_perm, 2)),
+  paste0("P = ", signif(empirical_p, 3))
+)
+r2_label <- paste0("Observed R² = ", round(real_R2, 4))
+label_text <- paste(r2_label, p_label, sep = "\n")
+
+x_pos <- min(perm_R2)
+y_pos <- max(density(perm_R2)$y) * 0.85
+
+p_perm <- ggplot(df_perm, aes(x = R2)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 50, fill = "#D9D9D9", color = "black", linewidth = 0.3) +
+  geom_density(color = "#4DBBD5", linewidth = 0.8) +
+  geom_vline(xintercept = real_R2, color = "#E64B35", linewidth = 0.8, linetype = "dashed") +
+  annotate("text", x = x_pos, y = y_pos, label = label_text, hjust = 0, size = 4) +
+  theme_classic(base_size = 12) +
+  labs(title = "Permutation test of beta-diversity", x = "R² under randomized labels", y = "Density") +
+  theme(
+    plot.title = element_text(size = 11, face = "bold"),
+    axis.text = element_text(color = "black"),
+    axis.title = element_text(size = 10),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.6)
+  )
+ggsave(file.path(fig_dir, "Figure_S1_B.pdf"), p_perm, width = 4, height = 3.5)
+#print(p_perm)
+knitr::include_graphics(file.path(fig_dir, "Figure_S1_B.pdf"))
+```
+
+## Figure S2A/B — Network significance tests (density, transitivity)
+
+```{r}
+#| label: fig-figs2ab
+#| fig-cap: "Two-sided label-permutation tests of network density (A) and transitivity (B) against 100 randomized networks per group."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse)
+stats_to_compare <- c("Nodes", "Edges", "Avg_Degree", "Density", "Transitivity")
+ig_list <- readRDS(file.path(data_dir, "network_four_group.rds"))
+calc_net_stats <- function(ig) {
+  data.frame(
+    Nodes = igraph::vcount(ig),
+    Edges = igraph::ecount(ig),
+    Avg_Degree = mean(igraph::degree(ig)),
+    Density = igraph::edge_density(ig),
+    Transitivity = igraph::transitivity(ig, type = "global")
+  )
+}
+perm_df <- readRDS(file.path(data_dir, "perm_df.rds"))
+real_stats <- lapply(ig_list, calc_net_stats) %>% bind_rows(.id = "Group")
+compare_stat <- function(stat_name) {
+  sapply(unique(real_stats$Group), function(g) {
+    real_val <- real_stats %>%
+      filter(Group == g) %>%
+      pull(stat_name)
+    perm_vals <- perm_df %>%
+      filter(Group == g) %>%
+      pull(stat_name)
+    p_upper <- mean(perm_vals >= real_val)
+    p_lower <- mean(perm_vals <= real_val)
+    p_two_sided <- min(1, 2 * min(p_upper, p_lower))
+
+    return(p_two_sided)
+  })
+}
+p_values_list <- lapply(stats_to_compare, function(s) {
+  res <- compare_stat(s)
+  data.frame(Group = names(res), Metric = s, P_Value = as.numeric(res))
+})
+p_values_df <- bind_rows(p_values_list)
+plot_perm_test_sci <- function(df_perm, df_real, df_p_val, target_metric) {
+  anno_df <- df_p_val %>%
+    dplyr::filter(Metric == target_metric) %>%
+    mutate(
+      p_label = ifelse(P_Value == 0, "< 0.01", sprintf("= %.3f", P_Value)),
+      z_label = ifelse(is.na(Z_score) | is.infinite(Z_score), "N/A", round(Z_score, 2)),
+      label = paste0(
+        "Observed: ", round(Real_Value, 4),
+        "\nP ", p_label, " ", Significance,
+        "\nZ = ", z_label, " "
+      )
+    )
+  ggplot(df_perm, aes(x = .data[[target_metric]])) +
+    geom_histogram(aes(y = ..density..),
+      bins = 35,
+      fill = "#999999", color = "white", alpha = 0.6
+    ) +
+    geom_density(color = "#000999", size = 0.8) +
+    geom_vline(
+      data = df_real, aes(xintercept = .data[[target_metric]]),
+      color = "#D62728", linetype = "dashed", size = 1.1
+    ) +
+    geom_text(
+      data = anno_df, aes(label = label),
+      x = -Inf, y = Inf, hjust = -0.1, vjust = 1.2,
+      size = 3.5, inherit.aes = FALSE
+    ) +
+    facet_wrap(~Group, scales = "free", ncol = 2) +
+    theme_bw(base_size = 12) +
+    theme(
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      strip.background = element_rect(fill = "#EEEEEE", color = "black"),
+      strip.text = element_text(size = 12, color = "black"),
+      axis.title = element_text(color = "black"),
+      axis.text = element_text(color = "black"),
+      plot.title = element_text(hjust = 0.5, size = 12, color = "black"),
+      panel.border = element_rect(size = 1, color = "black")
+    ) +
+    labs(
+      title = paste("Network Significance Test:", target_metric),
+      x = paste(target_metric, "Value"),
+      y = "Frequency Density"
+    )
+}
+library(tidyr); library(dplyr)
+final_comparison_table <- perm_df %>%
+  group_by(Group) %>%
+  summarise(across(all_of(stats_to_compare),
+    list(mean_perm = mean, sd_perm = sd),
+    .names = "{.col}_{.fn}"
+  )) %>%
+  pivot_longer(
+    cols = -Group,
+    names_to = c("Metric", ".value"),
+    names_pattern = "(.*)_(mean_perm|sd_perm)$"
+  ) %>%
+  left_join(
+    real_stats %>% pivot_longer(-Group, names_to = "Metric", values_to = "Real_Value"),
+    by = c("Group", "Metric")
+  ) %>%
+  left_join(p_values_df, by = c("Group", "Metric")) %>%
+  mutate(
+    Z_score = (Real_Value - mean_perm) / sd_perm,
+    Significance = case_when(
+      P_Value < 0.001 ~ "***",
+      P_Value < 0.01 ~ "**",
+      P_Value < 0.05 ~ "*",
+      TRUE ~ "ns"
+    )
+  ) %>%
+  dplyr::select(Group, Metric, Real_Value, mean_perm, sd_perm, P_Value, Z_score, Significance)
+p_density_sci <- plot_perm_test_sci(perm_df, real_stats, final_comparison_table, "Density")
+p_transitivity_sci <- plot_perm_test_sci(perm_df, real_stats, final_comparison_table, "Transitivity")
+ggsave(file.path(fig_dir, "Figure_S2_A.pdf"), p_transitivity_sci, width = 5, height = 4)
+ggsave(file.path(fig_dir, "Figure_S2_B.pdf"), p_density_sci, width = 5, height = 4)
+knitr::include_graphics(file.path(fig_dir, "Figure_S2_A.pdf"))
+knitr::include_graphics(file.path(fig_dir, "Figure_S2_B.pdf"))
+# print(p_transitivity_sci)
+# print(p_density_sci)
+```
+
+## Figure S3A — Genus-feature heterogeneity (distance to centroid)
+
+```{r}
+#| label: fig-figs3a
+#| fig-cap: "Beta-dispersion (distance to group centroid) of the genus abundance / ranking / pairwise feature spaces."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse); library(vegan); library(ggplot2); library(ggpubr); library(tidyr); library(dplyr)
+metadata <- readRDS(file.path(data_dir, "sample_info_672_adiv.rds"))
+mat_abundance <- readRDS(file.path(data_dir, "train_genus_abundance_matrix.rds"))
+mat_rank <- readRDS(file.path(data_dir, "train_genus_rank_matrix.rds"))
+mat_pair <- readRDS(file.path(data_dir, "train_genus_pair_matrix.rds"))
+common_samples <- intersect(rownames(mat_abundance), metadata$Run)
+common_samples <- intersect(common_samples, rownames(mat_rank))
+common_samples <- intersect(common_samples, rownames(mat_pair))
+non_zero_samples <- common_samples[rowSums(mat_abundance[common_samples, ]) > 0]
+sub_metadata <- metadata[match(non_zero_samples, metadata$Run), ]
+mat_abundance <- mat_abundance[non_zero_samples, ]
+mat_rank <- mat_rank[non_zero_samples, ]
+mat_pair <- mat_pair[non_zero_samples, ]
+sub_metadata$class <- factor(sub_metadata$class)
+sub_metadata$BioProject <- factor(sub_metadata$BioProject)
+my_colors <- c(
+  "Healthy" = "#4DBBD5",
+  "Pneumonia" = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal" = "#3C5488"
+)
+
+feature_types <- c("Abundance", "Ranking", "Pairwise_Relation")
+matrix_evaluation_list <- list()
+
+for (type in feature_types) {
+  if (type == "Abundance") {
+    valid_samples <- rownames(mat_abundance)[rowSums(mat_abundance) > 0]
+    dist_mat <- vegdist(mat_abundance[valid_samples, ], method = "bray")
+  } else if (type == "Ranking") {
+    valid_samples <- rownames(mat_rank)[apply(mat_rank, 1, var) > 0]
+    dist_mat <- dist(mat_rank[valid_samples, ], method = "euclidean")
+  } else if (type == "Pairwise_Relation") {
+    valid_samples <- rownames(mat_pair)[apply(mat_pair, 1, function(x) !all(x == 0))]
+    dist_mat <- dist(mat_pair[valid_samples, ], method = "manhattan")
+  }
+
+  loop_metadata <- sub_metadata[sub_metadata$Run %in% valid_samples, ]
+  disp_class <- betadisper(dist_mat, group = loop_metadata$class)
+  matrix_evaluation_list[[type]] <- data.frame(
+    Sample = names(disp_class$distances),
+    DistToCentroid = disp_class$distances,
+    Group = loop_metadata$class, 
+    BioProject = loop_metadata$BioProject, 
+    FeatureType = type
+  )
+}
+df_matrix_plot <- bind_rows(matrix_evaluation_list) %>%
+  mutate(
+    FeatureType = factor(FeatureType, levels = feature_types),
+    Group = factor(Group, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+  )
+p_matrix_facet <- ggplot(df_matrix_plot, aes(x = BioProject, y = DistToCentroid, fill = Group)) +
+  geom_boxplot(outlier.shape = 16, outlier.size = 0.6, width = 0.7, color = "black", linewidth = 0.3) +
+  facet_grid(FeatureType ~ Group, scales = "free", space = "free_x") +
+  scale_fill_manual(values = my_colors) +
+  labs(
+    title = "",
+    x = "",
+    y = "Distance to Clinical Group Centroid"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    axis.text.x = element_text(angle = 30, vjust = 1, hjust = 1, color = "black", size = 7.5),
+    axis.text.y = element_text(color = "black", size = 9),
+    legend.position = "none",
+    strip.background = element_rect(fill = NA, color = NA),
+    strip.text = element_text(color = "black", size = 10),
+    panel.spacing = unit(0.3, "lines")
+  )
+#print(p_matrix_facet)
+ggsave(file.path(fig_dir, "Figure_S3_A.pdf"), p_matrix_facet, width = 7, height = 4)
+knitr::include_graphics(file.path(fig_dir, "Figure_S3_A.pdf"))
+```
+
+## Figure S3B — Pathway-feature heterogeneity (distance to centroid)
+
+```{r}
+#| label: fig-figs3b
+#| fig-cap: "Beta-dispersion of the pathway score / ranking / pairwise feature spaces."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse); library(vegan); library(ggplot2); library(ggpubr)
+metadata <- readRDS(file.path(data_dir, "sample_info_672_adiv.rds"))
+mat_p_abun <- readRDS(file.path(data_dir, "train_pathway_score_matrix.rds"))
+mat_p_rank <- readRDS(file.path(data_dir, "train_pathway_rank_matrix.rds"))
+mat_p_pair <- readRDS(file.path(data_dir, "train_pathway_pair_matrix.rds"))
+
+common_p_samples <- intersect(rownames(mat_p_abun), metadata$Run)
+common_p_samples <- intersect(common_p_samples, rownames(mat_p_rank))
+common_p_samples <- intersect(common_p_samples, rownames(mat_p_pair))
+non_zero_p_samples <- common_p_samples[rowSums(mat_p_abun[common_p_samples, ]) > 0]
+
+sub_metadata_p <- metadata[match(non_zero_p_samples, metadata$Run), ]
+mat_p_abun <- mat_p_abun[non_zero_p_samples, ]
+mat_p_rank <- mat_p_rank[non_zero_p_samples, ]
+mat_p_pair <- mat_p_pair[non_zero_p_samples, ]
+
+sub_metadata_p$class <- factor(sub_metadata_p$class)
+sub_metadata_p$BioProject <- factor(sub_metadata_p$BioProject)
+
+my_colors <- c(
+  "Healthy"      = "#4DBBD5",
+  "Pneumonia"    = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal"       = "#3C5488"
+)
+
+feature_types <- c("Abundance", "Ranking", "Pairwise_Relation")
+
+pathway_evaluation_list <- list()
+
+for (type in feature_types) {
+  if (type == "Abundance") {
+    valid_samples <- rownames(mat_p_abun)[rowSums(mat_p_abun) > 0]
+    dist_mat <- vegdist(mat_p_abun[valid_samples, ], method = "bray")
+  } else if (type == "Ranking") {
+    valid_samples <- rownames(mat_p_rank)[apply(mat_p_rank, 1, var) > 0]
+    dist_mat <- dist(mat_p_rank[valid_samples, ], method = "euclidean")
+  } else if (type == "Pairwise_Relation") {
+    valid_samples <- rownames(mat_p_pair)[apply(mat_p_pair, 1, function(x) !all(x == 0))]
+    dist_mat <- dist(mat_p_pair[valid_samples, ], method = "manhattan")
+  }
+
+  loop_metadata <- sub_metadata_p[sub_metadata_p$Run %in% valid_samples, ]
+  disp_class <- betadisper(dist_mat, group = loop_metadata$class)
+
+  pathway_evaluation_list[[type]] <- data.frame(
+    Sample         = names(disp_class$distances),
+    DistToCentroid = disp_class$distances,
+    Group          = loop_metadata$class,
+    BioProject     = loop_metadata$BioProject,
+    FeatureType    = type
+  )
+}
+
+df_pathway_matrix_plot <- bind_rows(pathway_evaluation_list) %>%
+  mutate(
+    FeatureType = factor(FeatureType, levels = feature_types),
+    Group       = factor(Group, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+  )
+p_pathway_matrix_facet <- ggplot(df_pathway_matrix_plot, aes(x = BioProject, y = DistToCentroid, fill = Group)) +
+  geom_boxplot(outlier.shape = 16, outlier.size = 0.6, width = 0.7, color = "black", linewidth = 0.3) +
+  facet_grid(FeatureType ~ Group, scales = "free", space = "free_x") +
+  scale_fill_manual(values = my_colors) +
+  labs(
+    title = "",
+    x = "",
+    y = "Distance to Functional Pathway Centroid"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(
+    panel.grid.major    = element_blank(),
+    panel.grid.minor    = element_blank(),
+    axis.text.x         = element_text(angle = 30, vjust = 1, hjust = 1, color = "black", size = 7.5),
+    axis.text.y         = element_text(color = "black", size = 9),
+    legend.position     = "none",
+    strip.background    = element_rect(fill = NA, color = NA),
+    strip.text          = element_text(color = "black", size = 10),
+    panel.spacing       = unit(0.3, "lines")
+  )
+
+#print(p_pathway_matrix_facet)
+ggsave(file.path(fig_dir, "Figure_S3_B.pdf"), p_pathway_matrix_facet, width = 7, height = 4)
+knitr::include_graphics(file.path(fig_dir, "Figure_S3_B.pdf"))
+```
+
+## Figure S3c — Pathway-feature cross-cohort stability (CV)
+
+```{r}
+#| label: fig-figs3c
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+#| fig-cap: "Coefficient of variation of within-cohort pairwise distances for the pathway feature spaces."
+library(tidyverse); library(vegan); library(ggplot2)
+p_cv_by_class_list <- list()
+for (type in feature_types) {
+  if (type == "Abundance") {
+    valid_samples <- rownames(mat_p_abun)[rowSums(mat_p_abun) > 0]
+    dist_mat <- as.matrix(vegdist(mat_p_abun[valid_samples, ], method = "bray"))
+  } else if (type == "Ranking") {
+    valid_samples <- rownames(mat_p_rank)[apply(mat_p_rank, 1, var) > 0]
+    dist_mat <- as.matrix(dist(mat_p_rank[valid_samples, ], method = "euclidean"))
+  } else if (type == "Pairwise_Relation") {
+    valid_samples <- rownames(mat_p_pair)[apply(mat_p_pair, 1, function(x) !all(x == 0))]
+    dist_mat <- as.matrix(dist(mat_p_pair[valid_samples, ], method = "manhattan"))
+  }
+
+  loop_metadata <- sub_metadata_p[sub_metadata_p$Run %in% valid_samples, ]
+  cv_df <- loop_metadata %>%
+    group_by(class, BioProject) %>%
+    filter(n() > 1) %>%
+    do({
+      samples <- .$Run
+      sub_dist <- dist_mat[samples, samples]
+      upper_dists <- sub_dist[upper.tri(sub_dist)]
+
+      data.frame(
+        CV = sd(upper_dists) / mean(upper_dists)
+      )
+    }) %>%
+    ungroup() %>%
+    mutate(FeatureType = type)
+
+  p_cv_by_class_list[[type]] <- cv_df
+}
+
+df_p_cv_by_class <- bind_rows(p_cv_by_class_list) %>%
+  mutate(
+    FeatureType = factor(FeatureType, levels = feature_types),
+    class       = factor(class, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+  )
+
+p_pathway_cv <- ggplot(df_p_cv_by_class, aes(x = BioProject, y = CV, color = class, group = class)) +
+  geom_line(linewidth = 0.5, alpha = 0.7) +
+  geom_point(size = 2, alpha = 0.9) +
+  facet_wrap(~FeatureType, ncol = 1, scales = "free_y") +
+  scale_color_manual(values = my_colors) +
+  labs(
+    title = "",
+    x = "",
+    y = "Pathway Coefficient of Variation (CV)",
+    color = "Class"
+  ) +
+  theme_bw(base_size = 11) +
+  theme(
+    panel.grid.major.x  = element_blank(),
+    panel.grid.minor    = element_blank(),
+    panel.grid.major.y  = element_line(color = NA, linewidth = 0.3),
+    axis.text.x         = element_text(angle = 45, vjust = 1, hjust = 1, color = "black", size = 8),
+    axis.text.y         = element_text(color = "black", size = 9),
+    strip.background    = element_rect(fill = NA),
+    strip.text          = element_text(color = "black", size = 10),
+    legend.position     = "top",
+    legend.background   = element_blank()
+  ) +
+  guides(color = guide_legend(nrow = 2))
+
+#print(p_pathway_cv)
+ggsave(file.path(fig_dir, "Figure_S3_C.pdf"), p_pathway_cv, width = 3.5, height = 6)
+knitr::include_graphics(file.path(fig_dir, "Figure_S3_C.pdf"))
+```
+
+## Figure S4A — Bootstrap validation of the multiclass AUC
+
+```{r}
+#| label: fig-figs4a
+#| fig-cap: "1000 bootstrap resamples of the multiclass AUC on the validation set."
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+library(tidyverse)
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(ml_dir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+res_data <- readRDS(best_pred_path)
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+n_boot <- 1000
+boot_aucs <- numeric(n_boot)
+set.seed(123)
+message("Running bootstrap validation on the test set...")
+for (i in 1:n_boot) {
+  boot_idx <- sample(1:nrow(res_data), replace = TRUE)
+  boot_samp <- res_data[boot_idx, ]
+  boot_prob_mat <- as.matrix(boot_samp[, target_classes])
+  boot_aucs[i] <- as.numeric(multiclass.roc(boot_samp$True, boot_prob_mat)$auc)
+}
+
+boot_df <- data.frame(AUC = boot_aucs)
+mean_auc <- mean(boot_aucs)
+ci_lower <- quantile(boot_aucs, 0.025)
+ci_upper <- quantile(boot_aucs, 0.975)
+
+p_boot <- ggplot(boot_df, aes(x = AUC)) +
+  geom_histogram(aes(y = ..density..), bins = 30, fill = "steelblue", color = "white", alpha = 0.7) +
+  geom_density(color = "darkblue", size = 1) +
+  geom_vline(
+    xintercept = c(ci_lower, mean_auc, ci_upper),
+    linetype = c("dashed", "solid", "dashed"),
+    color = c("red", "black", "red"), size = 0.8
+  ) +
+  annotate("text",
+    x = mean_auc, y = 5,
+    label = glue::glue("Mean: {round(mean_auc, 3)}\n95% CI: [{round(ci_lower,3)}-{round(ci_upper,3)}]"),
+    vjust = -1, fontface = "bold"
+  ) +
+  theme_bw() +
+  theme(
+    axis.text.x = element_text(angle = 30, hjust = 1, color = "black", size = 12),
+    axis.text.y = element_text(color = "black", size = 12),
+    axis.title.y = element_text(size = 12, color = "black"),
+    axis.line = element_line(linewidth = 0.5),
+    legend.position = "none",
+    plot.title = element_text(size = 12, color = "black")
+  ) +
+  labs(
+    title = "Model Robustness: Bootstrap AUC Distribution",
+    subtitle = paste0("Model: ", best_of_all$modality, " + ", best_of_all$model),
+    x = "Multiclass AUC (Resampled Test Set)",
+    y = "Density"
+  )
+
+ggsave(file.path(fig_dir, "Figure_S4_A.pdf"), p_boot, width = 4, height = 3.5)
+knitr::include_graphics(file.path(fig_dir, "Figure_S4_A.pdf"))
+#print(p_boot)
+```
+
+## Figure S4B — Calibration with Youden thresholds and Brier score
+
+```{r}
+#| label: fig-figs4b
+#| fig-cap: "Loess calibration curves with Youden-index thresholds and Brier score (1000 bootstrap resamples)."
+#| fig-align: "center"
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+library(tidyverse); library(pROC); library(scales)
+my_colors <- c(
+  "Healthy"      = "#4DBBD5",
+  "Pneumonia"    = "#E64B35",
+  "Tuberculosis" = "#00A087",
+  "Fungal"       = "#3C5488"
+)
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+
+best_of_all <- optimized_selection[1, ]
+best_pred_path <- file.path(ml_dir, paste0(best_of_all$modality, "_", best_of_all$model, "_sample_probs.rds"))
+res_data <- readRDS(best_pred_path)
+
+target_classes <- c("Healthy", "Pneumonia", "Fungal", "Tuberculosis")
+res_data$Pred <- colnames(res_data[, target_classes])[max.col(res_data[, target_classes], ties.method = "first")]
+threshold_data <- data.frame(Class = character(), Best_Thresh = numeric(), stringsAsFactors = FALSE)
+
+for (cls in target_classes) {
+  y_true <- ifelse(res_data$True == cls, 1, 0)
+  y_prob <- as.numeric(res_data[[cls]])
+
+  roc_obj <- roc(y_true, y_prob, quiet = TRUE)
+  best_t <- coords(roc_obj, "best", ret = "threshold", transpose = TRUE)[1]
+
+  threshold_data <- rbind(threshold_data, data.frame(Class = cls, Best_Thresh = best_t))
+}
+cal_df <- res_data %>%
+  dplyr::select(True, all_of(target_classes)) %>%
+  pivot_longer(cols = all_of(target_classes), names_to = "Class", values_to = "Prob") %>%
+  mutate(Actual = ifelse(True == Class, 1, 0))
+
+cal_df$Class <- factor(cal_df$Class, levels = target_classes)
+threshold_data$Class <- factor(threshold_data$Class, levels = target_classes)
+set.seed(123)
+B_res <- 1000
+
+brier_ci_list <- lapply(levels(cal_df$Class), function(cl) {
+  sub_df <- cal_df[cal_df$Class == cl, ]
+  n <- nrow(sub_df)
+  brier_point <- mean((sub_df$Prob - sub_df$Actual)^2)
+
+  boot_scores <- replicate(B_res, {
+    boot_idx <- sample(1:n, size = n, replace = TRUE)
+    mean((sub_df$Prob[boot_idx] - sub_df$Actual[boot_idx])^2)
+  })
+
+  ci <- quantile(boot_scores, probs = c(0.025, 0.975))
+  label_text <- sprintf(
+    "Brier: %.3f\n(95%% CI: %.3f - %.3f)",
+    brier_point, ci[1], ci[2]
+  )
+
+  return(data.frame(Class = cl, Brier = brier_point, Brier_Label = label_text))
+})
+
+brier_data <- do.call(rbind, brier_ci_list)
+brier_data$Class <- factor(brier_data$Class, levels = target_classes)
+
+annot_data <- threshold_data %>%
+  left_join(brier_data, by = "Class")
+p_cal_youden <- ggplot(cal_df, aes(x = Prob, y = Actual, color = Class)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "grey60") +
+  geom_smooth(aes(fill = Class), method = "loess", se = TRUE, alpha = 0.15, linewidth = 1.1) +
+  geom_vline(
+    data = annot_data, aes(xintercept = Best_Thresh),
+    linetype = "dotted", color = "darkred", linewidth = 0.8
+  ) +
+  geom_text(
+    data = annot_data, aes(
+      x = Best_Thresh, y = 0.15,
+      label = paste0("Youden: ", round(Best_Thresh, 2))
+    ),
+    color = "darkred", angle = 90, vjust = -0.5, size = 3
+  ) +
+  geom_text(
+    data = annot_data, aes(
+      x = 0, y = 0.95,
+      label = Brier_Label
+    ),
+    color = "black", hjust = 0, vjust = 1, size = 3.2, inherit.aes = FALSE
+  ) +
+  scale_color_manual(values = my_colors) +
+  scale_fill_manual(values = my_colors) +
+  scale_x_continuous(limits = c(0, 1), labels = label_percent()) +
+  scale_y_continuous(limits = c(0, 1), labels = label_percent()) +
+  facet_wrap(~Class, nrow = 2) +
+  theme_bw() +
+  labs(
+    x = "Predicted Probability",
+    y = "Observed Proportion"
+  ) +
+  theme(
+    legend.position = "none",
+    axis.text = element_text(color = "black"),
+    axis.line = element_line(color = "black"),
+    strip.background = element_rect(fill = NA),
+    aspect.ratio = 1,
+    strip.text = element_text(size = 11)
+  )
+ggsave(file.path(fig_dir, "Figure_S4_B.pdf"), p_cal_youden, width = 5, height = 5)
+knitr::include_graphics(file.path(fig_dir, "Figure_S4_B.pdf"))
+#print(p_cal_youden)
+```
+
+## Figure S4C — SHAP analysis of the selected model
+
+```{r}
+#| label: fig-figs4c
+#| fig.width: 12
+#| fig.height: 12
+#| out.width: "100%"
+#| out.height: "6in"
+#| fig.align: "center"
+#| fig-cap: "Mean |SHAP| per class (fastshap, nsim = 100). This chunk recomputes SHAP values and may take several minutes."
+
+library(tidyverse)
+library(fastshap)
+library(glue)
+
+roc_results_df <- readRDS(file.path(ml_dir, "all_models_performance_comprehensive.rds"))
+optimized_selection <- roc_results_df %>%
+  mutate(
+    AUC_Gap = train_AUC - test_AUC,
+    Robust_Score = (test_AUC * 0.4) +
+      (test_Macro_F1 * 0.2) +
+      ((1 - AUC_Gap) * 0.3) +
+      (test_Kappa * 0.1)
+  ) %>%
+  group_by(modality) %>%
+  slice_max(Robust_Score, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(desc(Robust_Score))
+
+best_of_all <- optimized_selection[1, ]
+outdir <- ml_dir
+input_dir <- data_dir
+train_feature_list <- list(
+  pathway_score = readRDS(file.path(input_dir, "train_pathway_score_matrix.rds")),
+  pathway_pair  = readRDS(file.path(input_dir, "train_pathway_pair_matrix.rds")),
+  pathway_rank  = readRDS(file.path(input_dir, "train_pathway_rank_matrix.rds")),
+  genus_abundence = readRDS(file.path(input_dir, "train_genus_abundance_matrix.rds")),
+  genus_pair    = readRDS(file.path(input_dir, "train_genus_pair_matrix.rds")),
+  genus_rank    = readRDS(file.path(input_dir, "train_genus_rank_matrix.rds"))
+)
+
+metadata <- readRDS(file.path(data_dir, "sample_info_672_adiv.rds"))
+train_sample <- subset(metadata, dataset == "Train") %>% pull(Run)
+y_vec <- factor(metadata$class)
+
+best_model_path <- file.path(outdir, glue::glue("{best_of_all$modality}_{best_of_all$model}.rds"))
+fit <- readRDS(best_model_path)
+
+train_x <- train_feature_list[[best_of_all$modality]]
+colnames(train_x) <- make.names(colnames(train_x))
+feature_names <- all.vars(formula(fit))[-1]
+
+X <- as.data.frame(train_x[train_sample, feature_names, drop = FALSE])
+
+pred_wrapper <- function(object, newdata, cls) {
+  predict(object, newdata, type = "prob")[, cls]
+}
+
+target_classes <- levels(y_vec)
+
+shap_list <- lapply(target_classes, function(cls) {
+  message("Computing SHAP for: ", cls)
+  shap_values <- fastshap::explain(
+    object = fit,
+    X = X,
+    pred_wrapper = function(object, newdata) {
+      pred_wrapper(object, newdata, cls)
+    },
+    nsim = 100,
+    adjust = TRUE
+  )
+  shap_values <- as.data.frame(shap_values)
+  shap_values$Class <- cls
+  shap_values
+})
+
+shap_df <- bind_rows(shap_list)
+
+shap_long <- shap_df %>%
+  pivot_longer(cols = -Class, names_to = "Feature", values_to = "SHAP")
+
+shap_class_imp <- shap_long %>%
+  group_by(Class, Feature) %>%
+  dplyr::summarise(mean_abs = mean(abs(SHAP)), .groups = "drop")
+top_feats <- shap_class_imp %>%
+  group_by(Feature) %>%
+  dplyr::summarise(total = sum(mean_abs), .groups = "drop") %>%
+  arrange(desc(total)) %>%
+  filter(total > 0) %>%
+  slice_head(n = 15) %>%
+  pull(Feature)
+feature_order <- shap_class_imp %>%
+  filter(Feature %in% top_feats) %>%
+  group_by(Feature) %>%
+  dplyr::summarise(total = sum(mean_abs), .groups = "drop") %>%
+  arrange(total) %>%
+  pull(Feature)
+
+plot_df <- shap_class_imp %>%
+  filter(Feature %in% top_feats) %>%
+  mutate(
+    Feature = factor(Feature, levels = feature_order),
+    Class   = factor(Class, levels = c("Healthy", "Pneumonia", "Fungal", "Tuberculosis"))
+  )
+p_multiclass <- ggplot(plot_df, aes(x = Feature, y = mean_abs, fill = Class)) +
+  geom_bar(stat = "identity", position = "dodge") +
+  coord_flip() +
+  scale_fill_manual(values = my_colors) +
+  theme_bw(base_size = 11) +
+  theme(
+    axis.text.y  = element_text(face = "italic", color = "black"),
+    axis.text.x  = element_text(color = "black"),
+    plot.title   = element_text(size = 11, face = "bold"),
+    legend.title = element_blank()
+  ) +
+  labs(
+    title = "Class-specific SHAP Contributions",
+    x = "",
+    y = "Mean |SHAP|"
+  )
+ggsave(file.path(fig_dir, "Figure_S4_C.pdf"), p_multiclass, width = 5, height = 5)
+#print(p_multiclass)
+knitr::include_graphics(file.path(fig_dir, "Figure_S4_C.pdf"))
+```
+
+```{r}
+#| label: session-info
+#| echo: false
+#| code-fold: true
+#| code-summary: ""
+
+sessionInfo()
+```
+
+## Figure Legends
+
+### Figure 1
+
+**Fig. 1. Study workflow.** BALF samples integrated from 14 cohorts
+undergo quality control, ASV inference, taxonomic annotation, and
+non-bacterial exclusion before 7:3 stratification. The four pulmonary
+groups are compared across community composition, co-occurrence
+networks, ecological assembly, and functional potentials. Finally,
+multi-class machine-learning models are constructed leveraging genus-
+and pathway-level features.
+
+### Figure 2
+
+**Fig. 2. Characterization of Pulmonary Microbial Communities Across
+Different Infection States.**\
+\* **A:** Comparison of the distributions of Observed ASVs, Chao1,
+Shannon, and Simpson indices among different groups (Wilcoxon test, *P*
+\< 0.05, ***P*** **\< 0.001, P\* \< 0.0001). In box plots, the centre
+line represents the median; box limits indicate the first and third
+quartiles; whiskers extend to 1.5 × IQR.\
+\*** B:\*\* Principal coordinates analysis (PCoA) plots based on
+Bray–Curtis distances, with PERMANOVA used to assess differences in
+β-diversity among groups.\
+\* **C:** Comparison of microbial community niche breadth (Levins’ niche
+breadth) across different groups (Wilcoxon test, **P\* \< 0.01, P\* \<
+0.0001).\
+\*** D:\*\* Bar plots showing the composition and relative abundance of
+the top 10 most abundant genera in each group.\
+\* **E:** Heatmap of group-specific high-abundance genera. The top bar
+plot shows the sample Shannon index; the right-side annotation indicates
+genus-specific entropy.
+
+### Figure 3
+
+**Fig. 3. Microbial Co-occurrence Network Analysis and Identification of
+Core Genera Across Different Infection States.**\
+\* **A:** Co-occurrence networks of pulmonary microbial communities
+under different infection states. Nodes represent genera, node size is
+proportional to node degree, and node color indicates the corresponding
+bacterial class.\
+\* **B:** Bar plots showing the top five genera ranked by node degree in
+each network. Bar colors indicate the class of each genus.\
+\* **C:** Radar plot showing network topological metrics relative to the
+Healthy group, including number of nodes (Nodes_count), number of edges
+(Edges_count), average node degree (Avg_Degree), network density, and
+transitivity.
+
+### Figure 4
+
+**Fig. 4. Ecological Assembly Mechanisms and Key Shifts in Microbial
+Community Structure in the Pulmonary Microbial Community.**\
+\* **A:** Zi–Pi plot analysis. Bacterial genera were classified into
+topological roles based on within-module connectivity (Zi) and
+participation coefficient (Pi). Zi ≥ 2.5 = Module Hubs; Pi ≥ 0.62 =
+Connectors; neither = Peripherals.\
+\* **B:** The NCM was used to evaluate the fit between observed genus
+distributions and stochastic processes under different infection states.
+The solid line represents the neutral model prediction (Neutral), and
+dashed lines indicate the 95% confidence intervals. R² indicates the
+explanatory power of neutral processes on community assembly. The
+parameters m and Nm reflect dispersal ability and dispersal limitation,
+respectively. Genera with observed frequencies higher than model
+predictions were defined as “Above”, while those lower than predictions
+were defined as “Below”.\
+\* **C:** Venn diagrams showing the overlap of “Above” and “Below”
+genera across groups based on NCM results.
+
+### Figure 5
+
+**Fig. 5. Infection-associated Metabolic Functional Shifts and
+Functional Association Networks of Core Genera.**\
+\* **A–C:** Significantly enriched or depleted metabolic pathways across
+different infection groups. PICRUSt2 was used to predict differential
+metabolic pathways in the Pneumonia, Fungal, and Tuberculosis groups
+compared with the Healthy group. The x-axis represents log₂ fold change.
+Bubble size corresponds to the adjusted significance level (−log₁₀
+adjusted *P* value, −log₁₀(adj *P*)). Colors indicate functional pathway
+categories: Biosynthesis, Degradation, Metabolism, and Others
+(unclassified).\
+\* **D:** UpSet analysis of differential metabolic pathways, showing
+shared and group-specific altered pathways across the three infection
+states. The left bar plot indicates the total number of differential
+pathways in each group, while the top bar plot shows the number of
+shared pathways among different combinations.\
+\* **E:** Association network between hub genera and metabolic pathways.
+Core genera (Hub_genus) were defined as the intersection of taxa
+significantly positively driven by deterministic processes in the NCM
+(“Above”) and those with high connectivity in the microbial
+co-occurrence network (degree \> 90th percentile). Green nodes represent
+Hub_genus, and dark blue nodes represent predicted metabolic pathways
+(Pathways). Edges indicate significant positive Spearman correlations,
+with edge width proportional to the absolute correlation coefficient
+(\|R\|).
+
+### Figure 6
+
+**Fig. 6. Classification Model for LRTI States and Performance
+Evaluation.**\
+\* **A:** The line chart shows the coefficient of variation (CV) of
+distances between samples in the dataset (BioProject) across three
+different feature spaces: raw genus abundance (Abundance, Bray-Curtis
+distance), non-parametric ranking (Ranking, Euclidean distance), and
+pairwise relative relationships (Pairwise, Manhattan distance).\
+\* **B:** The bubble plot shows predictive power (Validation AUC) and
+generalization ability (1 − AUC gap) of multiple algorithms (e.g.,
+glmnet, RF, LDA, SVMRadial, KNN) across different data modalities (genus
+abundance, pathway prediction score, genus abundance ranking, pathway
+score ranking, and pairwise comparison features).\
+\* **C:** ROC curves for the optimal model (genus_rank) in
+distinguishing the four groups. Healthy: AUC = 0.905 (0.863-0.947),
+Pneumonia: 0.907 (0.866-0.947), Fungal: 0.923 (0.86-0.987),
+Tuberculosis: 0.944 (0.894-0.994).\
+\* **D:** Model performance across groups evaluated using five metrics:
+Macro F1 score, Recall, Specificity, Precision, and Balanced Accuracy.\
+\* **E:** Multi-class confusion matrix optimized using the Youden
+index.\
+\* **F:** DCA assessing the clinical net benefit of the model across
+different threshold probabilities.

@@ -1,0 +1,31 @@
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj
+
+# Quarto / knitr
+.quarto/
+_freeze/
+.rsconnect/
+*.knit.md
+figures/
+
+# fastp / raw-data outputs (script 00_fastp_qc.sh)
+fastp_reports/
+cleaned_fastq/
+processing_logs/
+fastq_out/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+
+# misc
+*.log
+node_modules/
+
+/.quarto/
+**/*.quarto_ipynb
